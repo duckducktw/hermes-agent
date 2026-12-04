@@ -118,6 +118,7 @@ def finish_text_response(
     stop gates accept it."""
     from agent.conversation_loop import (
         _CODEX_ACK_CONTINUATION_NUDGE, _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT,
+        _HANDOFF_MAX_CONTINUATIONS, _HANDOFF_SUMMARY_HARD_NUDGE, _HANDOFF_SUMMARY_NUDGE,
     )
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> FinalResponseVerdict:
@@ -214,7 +215,8 @@ def finish_text_response(
     # delivery channel (gateway status message / CLI print). NEVER appended to messages/api_messages:
     # conversation context and the cached prompt prefix stay byte-identical.
     from agent.agent_runtime_helpers import (
-        intent_ack_continuation_mode, looks_like_degenerate_final, promoted_reasoning_announces_action,
+        intent_ack_continuation_mode, looks_like_degenerate_final, looks_like_handoff_summary,
+        promoted_reasoning_announces_action,
         tool_results_this_turn, trailing_continue_intent,
     )
 
@@ -239,6 +241,19 @@ def finish_text_response(
     # fragment. Same scope knob and the SAME bounded counter as the ack continuation; the nudge
     # row itself closes the tool-work window, so a second fragment ends the turn as the answer.
     _tool_rows = tool_results_this_turn(messages)
+    # LOCAL PATCH (handoff-summary-answer): an internal <analysis>/<summary> handoff ended the
+    # turn after real tool work. Strongest signal of the three — check it first. The nudge row
+    # itself closes the tool-work window, so the tool-work test only applies to the FIRST
+    # re-prompt; the rest of the budget is tracked separately (_handoff_continuations), which is
+    # what lets a summary-stuck model be pushed more than once instead of dying after a single
+    # round and leaving the user to type 繼續.
+    _handoff_continuations = getattr(agent, "_handoff_continuations", 0)
+    _handoff_summary_final = (
+        bool(getattr(agent, "_stall_guards", True))
+        and _handoff_continuations < _HANDOFF_MAX_CONTINUATIONS
+        and (_tool_rows > 0 or _handoff_continuations > 0)
+        and looks_like_handoff_summary(final_response)
+    )
     _degenerate_final = (
         bool(getattr(agent, "_stall_guards", True))
         and _ack_mode != "off"
@@ -247,7 +262,9 @@ def finish_text_response(
         and looks_like_degenerate_final(_stall_text, user_message=user_message)
     )
     # Precedence: an announced next action outranks the fragment shape; the codex ack is last.
-    if _stall_continue_intent:
+    if _handoff_summary_final:
+        _continuation_kind = "handoff_summary"
+    elif _stall_continue_intent:
         _continuation_kind = "stall"
     elif _degenerate_final:
         _continuation_kind = "degenerate"
@@ -264,7 +281,14 @@ def finish_text_response(
     else:
         _continuation_kind = None
     if _continuation_kind:
-        if _continuation_kind == "stall":
+        if _continuation_kind == "handoff_summary":
+            logger.warning(
+                "Handoff-summary final: %d-char <analysis>/<summary> block ended the turn after "
+                "%d tool result(s) — re-prompting for the real answer (%d/%d)",
+                len(final_response or ""), _tool_rows,
+                _handoff_continuations + 1, _HANDOFF_MAX_CONTINUATIONS,
+            )
+        elif _continuation_kind == "stall":
             logger.info(
                 "Stall guard: turn ending on trailing continue-"
                 "intent with no tool calls — re-prompting to act "
@@ -277,6 +301,8 @@ def finish_text_response(
                 codex_ack_continuations + 1,
             )
         codex_ack_continuations += 1
+        if _continuation_kind == "handoff_summary":
+            agent._handoff_continuations = _handoff_continuations + 1
         interim_msg = agent._build_assistant_message(assistant_message, "incomplete")
         if _promoted:
             # Same sidecar as the final row: the wire copy must carry the promoted text, not only
@@ -288,6 +314,8 @@ def finish_text_response(
             "role": "user",
             "content": (
                 _DEGENERATE_FINAL_NUDGE if _continuation_kind == "degenerate"
+                else (_HANDOFF_SUMMARY_HARD_NUDGE if _handoff_continuations >= 2
+                      else _HANDOFF_SUMMARY_NUDGE) if _continuation_kind == "handoff_summary"
                 else _CODEX_ACK_CONTINUATION_NUDGE
             ),
         })
@@ -298,6 +326,8 @@ def finish_text_response(
         return _verdict("continue")
 
     codex_ack_continuations = 0
+    # A real turn end clears the handoff budget, so the next turn starts fresh.
+    agent._handoff_continuations = 0
 
     final_response, _joined = _absorb_continuation_fragments(final_response, truncated_response_parts, messages)
     if _joined:

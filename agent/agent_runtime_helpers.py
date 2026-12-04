@@ -3332,6 +3332,25 @@ def looks_like_degenerate_final(text: str, user_message: Any = None) -> bool:
     return not any(ch.isalpha() and not ch.isascii() for ch in user_text)
 
 
+# LOCAL PATCH (handoff-summary-answer): a long turn can end with the model writing an internal
+# handoff/summary (the <analysis>/<summary> genre it learned from compaction prompts) INSTEAD of a
+# reply. Measured on model 'hermes' (2026-11-13): 5 such finals in one evening, out≈6000 tokens,
+# 31–38s latency, after 17–22 min of real tool work. Delivered, it is an internal dump; suppressed
+# silently, the user sees the turn "stop halfway" with no answer at all. Treat it as a stall.
+_HANDOFF_SUMMARY_HEAD_CHARS = 400
+
+
+def looks_like_handoff_summary(text: str) -> bool:
+    """Whether a stop-path text is a compaction/handoff summary rather than an answer."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    if t.startswith("<analysis>"):
+        return True
+    head = t[:_HANDOFF_SUMMARY_HEAD_CHARS].lower()
+    return "<analysis>" in head and "<summary>" in t.lower()
+
+
 def tool_results_this_turn(messages: list[dict[str, Any]]) -> int:
     """Tool-result rows after the most recent user row — whether the turn did real tool work.
 

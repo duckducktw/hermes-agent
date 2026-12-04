@@ -1042,6 +1042,31 @@ _DEGENERATE_FINAL_NUDGE = (
     "WAS your complete answer, send it again exactly as before.]"
 )
 
+# LOCAL PATCH (handoff-summary-answer): the turn ended with an internal handoff/summary instead of
+# a reply (see agent_runtime_helpers.looks_like_handoff_summary). Same bounded counter as the other
+# continuation nudges: one or two re-prompts, then the turn ends for real.
+_HANDOFF_SUMMARY_NUDGE = (
+    "[System: Your previous message was an internal handoff summary (analysis + summary of the "
+    "conversation), not a reply to the user — it was NOT delivered. Carry on with the same task "
+    "from where it stopped; do not restart or re-summarise. When you have a result, answer in a "
+    "few lines of plain prose (what is done, what is left), and call tools directly if more work "
+    "is needed.]"
+)
+
+# How many times a handoff summary is re-prompted before the turn may end. Two was not enough:
+# a model stuck in summary-mode spends both rounds on narration and the turn then dies with
+# nothing done, leaving the user to type 繼續 by hand.
+_HANDOFF_MAX_CONTINUATIONS = 5
+
+# From the third re-prompt on, drop the polite nudge for a hard constraint: no analysis, no
+# summary, no plan — the next message is a tool call or a short answer.
+_HANDOFF_SUMMARY_HARD_NUDGE = (
+    "[System: This is the third time this turn has ended on an internal handoff summary instead "
+    "of acting. Do not write <analysis>, <summary>, a plan, or a progress report. Your next "
+    "message must either be a tool call that continues the task, or a final answer of at most "
+    "ten lines.]"
+)
+
 # Re-prompt for finish_reason="tool_calls" with empty tool_calls (an interrupt mid-retry can persist it).
 _DROPPED_TOOLCALL_NUDGE_CONTENT = (
     "Your previous turn indicated a tool call but none was included. Do not narrate a plan or "
