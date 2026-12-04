@@ -251,6 +251,31 @@ def _shape_message(m: dict[str, Any], anchor_id: Optional[int] = None,
     return {k: v for k, v in entry.items() if v is not None or k == "content"}
 
 
+_EMPTY_SENTINELS = ("", "(empty)")
+
+
+def _is_empty_assistant_turn(m: dict[str, Any]) -> bool:
+    """Failed turns persisted as assistant "(empty)" with no tool calls.
+
+    Replaying these inside a tool result makes some models (observed:
+    claude-opus via relay) imitate the transcript and return a zero-token
+    reply, so a session that recalls a failed session fails the same way.
+    They carry no information, so drop them from recall payloads.
+    """
+    if m.get("role") != "assistant" or m.get("tool_calls"):
+        return False
+    c = m.get("content")
+    return c is None or (isinstance(c, str) and c.strip() in _EMPTY_SENTINELS)
+
+
+def _shape_messages(rows, anchor_id=None, max_content_len=None):
+    return [
+        _shape_message(m, anchor_id=anchor_id, max_content_len=max_content_len)
+        for m in (rows or [])
+        if not _is_empty_assistant_turn(m) or (anchor_id is not None and m.get("id") == anchor_id)
+    ]
+
+
 def _session_link(session_id: str, profile: str | None = None) -> str:
     """The reference the agent writes for a session — same value the desktop composer
     emits, so it renders as a titled link. The profile segment is omitted when it
@@ -298,7 +323,8 @@ def _title_match_result(db, query: str, current_lineage_root: Optional[str]) -> 
     # Same caps as FTS hits (_bookend / _hydrate_hit): a title match is a discovery entry too.
     def shape(key, fallback, anchor=None, max_content_len=1200):
         return [_shape_message(m, anchor_id=anchor, max_content_len=max_content_len)
-                for m in (view.get(key) or fallback)]
+                for m in (view.get(key) or fallback)
+                if not _is_empty_assistant_turn(m) or (anchor is not None and m.get("id") == anchor)]
     return {**_discovery_entry(
         lineage_root, session_id=session_id, when=_format_timestamp(session_meta.get("started_at")),
         source=session_meta.get("source", "unknown"), model=session_meta.get("model") or "unknown",
@@ -324,7 +350,7 @@ def _discover_payload(db, query: str, detail: str, results: list, **extra) -> st
 
 def _bookend(view: dict[str, Any], key: str) -> list[dict[str, Any]]:
     return [_shape_message(m, max_content_len=1200) for m in (view.get(key) or [])
-            if not _is_compaction_summary(m.get("content", ""))]
+            if not _is_compaction_summary(m.get("content", "")) and not _is_empty_assistant_turn(m)]
 
 
 def _hydrate_hit(db, lineage_root: str, match_info: dict[str, Any], result_detail: str) -> Optional[dict[str, Any]]:
@@ -345,7 +371,9 @@ def _hydrate_hit(db, lineage_root: str, match_info: dict[str, Any], result_detai
         match_message_id=msg_id, snippet=match_info.get("snippet") or "",
         bookend_start=_bookend(view, "bookend_start") if full else [],
         messages=[_shape_message(m, anchor_id=msg_id, max_content_len=4000)
-                  for m in (view.get("window") or []) if full or m.get("id") == msg_id],
+                  for m in (view.get("window") or [])
+                  if (full or m.get("id") == msg_id)
+                  and (not _is_empty_assistant_turn(m) or m.get("id") == msg_id)],
         bookend_end=_bookend(view, "bookend_end") if full else [],
         messages_before=view.get("messages_before", 0), messages_after=view.get("messages_after", 0),
         detail=result_detail)
@@ -453,7 +481,7 @@ def _read_session(db, session_id: str, head: int = 20, tail: int = 10, link_prof
                       session_id)
     if err:
         return err
-    shaped = [_shape_message(m, max_content_len=_READ_MAX_CONTENT) for m in rows]
+    shaped = _shape_messages(rows, max_content_len=_READ_MAX_CONTENT)
     total, truncated = len(shaped), len(shaped) > head + tail
     return _ok(mode="read", session_id=session_id, link=_session_link(session_id, link_profile),
                session_meta=_session_meta_block(meta), message_count=total, truncated=truncated,
@@ -566,7 +594,7 @@ def _scroll(db, session_id: str, around_message_id: int, window: int = 5,
     return _ok(
         mode="scroll", session_id=session_id, around_message_id=around_message_id,
         session_meta=_session_meta_block(session_meta), window=window,
-        messages=[_shape_message(m, anchor_id=around_message_id) for m in messages],
+        messages=_shape_messages(messages, anchor_id=around_message_id),
         messages_before=view.get("messages_before", 0), messages_after=view.get("messages_after", 0),
         hint=("Scroll forward: re-call with around_message_id = the LAST message's "
               "id; backward: the FIRST message's id (the boundary message repeats "
