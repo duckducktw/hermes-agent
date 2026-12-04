@@ -35,6 +35,13 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
     "_dropped_toolcall_nudge",
 )
 
+# LOCAL PATCH (handoff-summary-scrub): what a spent-budget handoff summary is replaced WITH —
+# both in the delivered reply and in the stored transcript. Keep it one short line: it is shown
+# to the chat user verbatim and becomes the model's own prior turn on the next call.
+_HANDOFF_SUMMARY_STUB = (
+    "⚠️ 這輪只產出內部摘要、沒有可交付的答案（已自動重試 5 次）。"
+)
+
 
 @dataclass
 class FinalResponseVerdict:
@@ -358,6 +365,25 @@ def finish_text_response(
         # Replay sidecar only: ``content`` stays empty so the row is never mistaken for a
         # real reply; ``build_api_messages`` substitutes ``api_content`` on the wire.
         final_msg["api_content"] = final_response
+
+    # LOCAL PATCH (handoff-summary-scrub): the bounded re-prompt above is spent and the model
+    # STILL ended the turn on an internal <analysis>/<summary> handoff. Hiding it from the chat is
+    # not enough — the block is written as a settled assistant row and replayed on every later
+    # call, where the model imitates its own summary and emits another (measured 2026-11-21:
+    # 47 in one day, 29 inside a single session ≈ 560k chars of pure summary in the context).
+    # Store a short stub instead so the transcript stops teaching the genre.
+    if final_response and looks_like_handoff_summary(final_response):
+        logger.warning(
+            "Handoff-summary final after the re-prompt budget was spent (%d chars) — storing a "
+            "stub instead of the internal summary (model=%s provider=%s session=%s)",
+            len(final_response), agent.model, agent.provider,
+            getattr(agent, "session_id", None) or "none",
+        )
+        final_response = _HANDOFF_SUMMARY_STUB
+        if _promoted:
+            final_msg["api_content"] = final_response
+        else:
+            final_msg["content"] = final_response
 
     # Dropped tool-call recovery (seen with Claude via gateways): finish_reason="tool_calls" with empty
     # tool_calls would end the turn unstarted; re-prompt (max 3 CONSECUTIVE stalls).
