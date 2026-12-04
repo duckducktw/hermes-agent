@@ -1292,6 +1292,10 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         self._slash_commands: bool = self.config.extra.get("slash_commands", True)
         # Bot's last message ID per channel: lets history backfill skip the full channel.history() scan.
         self._last_self_message_id: dict[str, str] = {}
+        # LOCAL PATCH (reply-mention): last human speaker per conversation key (thread id, else
+        # channel id) → (user_id, display_name). Final replies open with "-# <@user>" so a
+        # multi-user thread always shows who the answer is for.
+        self._last_human_sender: dict[str, tuple[str, str]] = {}
         # Bot-authored lifecycle/status message IDs that must not bound history after restart.
         self._nonconversational_messages = _DiscordNonConversationalMessageTracker()
         # Last truncated mid-stream preview per (chat_id, message_id): past the 2000 cap every edit
@@ -3245,7 +3249,12 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             if self._is_forum_parent(channel):
                 result = await self._send_to_forum(channel, content)
                 return await self._record_response_async(reply_to, result, content, final_delivery, metadata)
-            formatted = self.format_message(content)
+            formatted = self.format_message(
+                # LOCAL PATCH (reply-mention): final deliveries open with the last speaker's
+                # subtext mention; interim progress messages stay bare.
+                self._reply_mention_prefix(content, thread_id, chat_id)
+                if final_delivery else content
+            )
             chunks = self._cap_split_chunks(
                 self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
             )
@@ -3403,7 +3412,10 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         try:
             channel = await self._resolve_channel(chat_id)
             msg = channel.get_partial_message(int(message_id))
-            formatted = self.format_message(content)
+            # LOCAL PATCH (reply-mention): only the finalize edit carries the sender mention —
+            # mid-stream preview edits stay bare so the subtext line doesn't flicker per tick.
+            _delivery_content = self._reply_mention_prefix(content, chat_id) if finalize else content
+            formatted = self.format_message(_delivery_content)
             _preview_key = (str(chat_id), str(message_id))
             _saturated_preview = False
             if finalize:
@@ -3412,7 +3424,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             # Pre-flight oversize: final edits split-and-deliver; streaming edits truncate in place.
             if len(formatted) > self.MAX_MESSAGE_LENGTH:
                 if finalize:
-                    return await self._edit_overflow_split(channel, msg, message_id, content)
+                    return await self._edit_overflow_split(channel, msg, message_id, _delivery_content)
                 formatted = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)[0]
                 _saturated_preview = True
                 # Saturated-preview dedup: past the cap every edit is the same text; skip until finalize.
@@ -3431,7 +3443,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                 # Reactive split: format_message inflation can exceed 2,000 (50035) even after pre-flight.
                 if self._is_length_overflow_error(edit_err):
                     if finalize:
-                        return await self._edit_overflow_split(channel, msg, message_id, content)
+                        return await self._edit_overflow_split(channel, msg, message_id, _delivery_content)
                     truncated = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)[0]
                     if self._last_overflow_preview.get(_preview_key) == truncated:
                         # Saturated-preview dedup (see pre-flight path above).
@@ -4436,6 +4448,40 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             os.environ["DISCORD_ALLOWED_USERS"] = ",".join(sorted(numeric_ids))
         if self._username_resolved_ids:
             print(f"[{self.name}] Updated DISCORD_ALLOWED_USERS with {len(self._username_resolved_ids)} resolved ID(s)")
+
+    # LOCAL PATCH (reply-mention): record who spoke last and prefix delivered replies.
+    def _note_last_human_sender(
+        self, chat_key: Optional[str], parent_key: Optional[str], message: Any
+    ) -> None:
+        """Remember the last human speaker for a conversation (bot/webhook posts ignored)."""
+        try:
+            author = getattr(message, "author", None)
+            if author is None or getattr(author, "bot", False):
+                return
+            user_id = str(getattr(author, "id", "") or "")
+            if not user_id:
+                return
+            record = (user_id, str(getattr(author, "display_name", "") or ""))
+            store = self._last_human_sender
+            for key in (chat_key, parent_key):
+                if key:
+                    store[str(key)] = record
+        except Exception:  # a display nicety must never break message handling
+            pass
+
+    def _reply_mention_prefix(self, content: str, *keys: Optional[str]) -> str:
+        """Prepend ``-# <@user_id>`` (Discord subtext mention) when the conversation has a speaker."""
+        try:
+            store = getattr(self, "_last_human_sender", None) or {}
+            record = next((store[str(k)] for k in keys if k and str(k) in store), None)
+            if not record or not record[0]:
+                return content
+            head = f"-# <@{record[0]}>"
+            if str(content or "").startswith(head):
+                return content
+            return f"{head}\n{content}"
+        except Exception:
+            return content
 
     def format_message(self, content: str) -> str:
         """Format for Discord: GFM tables become bullet lists (Discord doesn't render pipe tables)."""
@@ -6279,6 +6325,8 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         # The session channel's topic, as the auto-thread's next message reads it; forum threads inherit it.
         chat_topic = self._get_effective_topic(effective_channel, is_thread=is_thread)
         guild = getattr(message, "guild", None)
+        # LOCAL PATCH (reply-mention): a dispatched message defines who the next reply speaks to.
+        self._note_last_human_sender(str(effective_channel.id), parent_channel_id, message)
         source = self.build_source(
             chat_id=str(effective_channel.id),
             chat_name=chat_name,
