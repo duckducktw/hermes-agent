@@ -690,6 +690,14 @@ class AIAgent(
 
     _strip_think_blocks = _forward("agent.agent_runtime_helpers", "strip_think_blocks")
 
+    # DeepSeek DSML recovery forwarder — see agent.dsml_tool_calls. DeepSeek
+    # V3.2+/V4-family models (and relays proxying them, e.g. sub2api) sometimes
+    # put tool calls in ``content`` as DSML markup with ``finish_reason="stop"``
+    # instead of using the structured ``tool_calls`` field. Without this the
+    # markup is treated as the model's final answer and posted to the user.
+    # Mutates ``assistant_message`` in place and returns the recovered count.
+    _recover_dsml_tool_calls = _forward_static("agent.dsml_tool_calls", "recover_dsml_tool_calls")
+
     @staticmethod
     def _has_natural_response_ending(content: str) -> bool:
         """Heuristic: does visible assistant text look intentionally finished?"""

@@ -852,6 +852,19 @@ def strip_think_blocks(agent, content: str) -> str:
     content = _flatten_content_text(content) if content else ""
     for pattern in _THINK_STRIP_PATTERNS if content else ():
         content = pattern.sub('', content)
+    # DeepSeek DSML tool-call markup. Models in the DeepSeek V3.2+/V4 family — and
+    # relays that proxy them (sub2api, oneapi, …) — emit tool calls as DSML text
+    # in ``content`` instead of structured ``tool_calls``. ``turn_response_intake``
+    # recovers those into real tool calls via ``agent.dsml_tool_calls``; this pass
+    # is the last-resort scrub for every other consumer (session titles,
+    # compaction, interim/streamed text) so scaffolding can never reach a
+    # user-visible surface.
+    if content and ("DSML" in content or "dsml" in content or "parameter name=" in content):
+        try:
+            from agent.dsml_tool_calls import strip_dsml_markup
+            content = strip_dsml_markup(content)
+        except Exception:
+            logger.debug("DSML markup strip failed", exc_info=True)
     return content
 
 

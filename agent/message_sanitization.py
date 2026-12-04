@@ -250,12 +250,22 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     except (json.JSONDecodeError, TypeError, ValueError):
         pass
 
+    # Pass 1: strip DeepSeek DSML token fragments. A relay proxying DeepSeek V4
+    # occasionally splices DSML scaffolding into the arguments string, e.g. a
+    # bars-wrapped DSML token lands inside the JSON ({"limit": 428, ... ｜DSML｜}).
+    # The token is never valid JSON and this runs only once Pass 0's json.loads
+    # has already failed, so removing it can only help; a clean payload (even one
+    # that merely mentions "DSML" in a value) returned at Pass 0 and never reaches
+    # here.
+    fixed = raw_stripped
+    if "DSML" in fixed:
+        fixed = re.sub(r'[｜|]*DSML[｜|]*', '', fixed)
     # Passes 2-4: strip trailing commas, close unclosed structures, trim excess closers
     # (bounded). Bracket counting is string-aware: delimiters inside string values
     # ({"code": "}"}) are not structure, and the closers land in stack order — a truncated
     # {"items": [{"n": 1}, {"n": 2 needs "}]}" appended, and a misnested
     # {"a": [{"b": 1}, {"c": 2}} needs "]" inserted before the misplaced "}".
-    fixed = re.sub(r",\s*([}\]])", r"\1", raw_stripped)
+    fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
     fixed = _rebalance_json_closers(fixed) or fixed
     for _ in range(50):
         if _loads_ok(fixed) or not (

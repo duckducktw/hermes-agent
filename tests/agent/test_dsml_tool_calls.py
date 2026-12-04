@@ -1,0 +1,188 @@
+"""Regression tests for DeepSeek DSML tool-call recovery.
+
+DeepSeek V3.2+/V4-family models (and relays proxying them, e.g. sub2api)
+sometimes return tool calls as DSML markup in ``content`` with
+``finish_reason="stop"`` instead of the structured ``tool_calls`` field.  Left
+unhandled those turned into raw ``<invoke>``/``<parameter>`` scaffolding posted
+to the user.  See ``agent/dsml_tool_calls.py``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from agent.dsml_tool_calls import (
+    extract_dsml_tool_calls,
+    looks_like_dsml_tool_markup,
+    recover_dsml_tool_calls,
+    strip_dsml_markup,
+)
+
+BAR = "\uff5c"  # full-width vertical bar that brackets the DSML token
+BAR2 = BAR + BAR
+
+
+def _wellformed() -> str:
+    """Documented DSML shape: invoke/parameter tags with the DSML token."""
+    return (
+        "Let me look.\n"
+        f"<{BAR}DSML{BAR}tool_calls>\n"
+        f'<{BAR}DSML{BAR}invoke name="terminal">\n'
+        f'<{BAR}DSML{BAR}parameter name="command" string="true">ls -la /tmp</{BAR}DSML{BAR}parameter>\n'
+        f'<{BAR}DSML{BAR}parameter name="timeout" string="false">45</{BAR}DSML{BAR}parameter>\n'
+        f"</{BAR}DSML{BAR}invoke>\n"
+        f'<{BAR}DSML{BAR}invoke name="read_file">\n'
+        f'<{BAR}DSML{BAR}parameter name="path" string="true">/etc/hostname</{BAR}DSML{BAR}parameter>\n'
+        f'<{BAR}DSML{BAR}parameter name="limit" string="false">40</{BAR}DSML{BAR}parameter>\n'
+        f"</{BAR}DSML{BAR}invoke>\n"
+        f"</{BAR}DSML{BAR}tool_calls>"
+    )
+
+
+def _mangled() -> str:
+    """Relay-mangled shape: DSML token stripped from most tags.
+
+    Reproduces a real payload observed in the live session DB, where the
+    opening tags lost their token and only some closers kept a doubled it.
+    """
+    return (
+        "<terminal>"
+        '<parameter name="command">ls -la /tmp</parameter>\n'
+        "</invoke>\n"
+        f"</{BAR2}DSML{BAR2} parameter>\n"
+        f"</{BAR2}DSML{BAR2} invoke>\n"
+        f"</{BAR2}DSML{BAR2} calls>"
+    )
+
+
+@pytest.mark.parametrize("builder", [_wellformed, _mangled])
+def test_looks_like_dsml_gate(builder):
+    assert looks_like_dsml_tool_markup(builder())
+    assert not looks_like_dsml_tool_markup("plain reply, nothing to see")
+    assert not looks_like_dsml_tool_markup("")
+
+
+def test_wellformed_extracts_two_calls_with_typed_args():
+    calls, cleaned = extract_dsml_tool_calls(_wellformed())
+    assert [c["function"]["name"] for c in calls] == ["terminal", "read_file"]
+    assert calls[0]["function"]["arguments"] == '{"command": "ls -la /tmp", "timeout": 45}'
+    assert calls[1]["function"]["arguments"] == '{"path": "/etc/hostname", "limit": 40}'
+    # Prose survives; all scaffolding and parameter bodies are gone.
+    assert cleaned == "Let me look."
+
+
+def test_mangled_extracts_call_and_drops_all_scaffolding():
+    calls, cleaned = extract_dsml_tool_calls(_mangled())
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "terminal"
+    assert calls[0]["function"]["arguments"] == '{"command": "ls -la /tmp"}'
+    assert cleaned == ""
+
+
+def test_truncated_payload_reports_empty_not_stray_path():
+    """A stream cut before the invoke opener has no call and no prose."""
+    text = (
+        '<parameter name="path">/home/user/docs/plan.md'
+        f"</{BAR2}DSML{BAR2} parameter>\n"
+        f"</{BAR2}DSML{BAR2} invoke>\n"
+        f"</{BAR2}DSML{BAR2} calls>"
+    )
+    calls, cleaned = extract_dsml_tool_calls(text)
+    assert calls == []
+    assert cleaned == ""
+
+
+def test_strip_dsml_markup_is_identity_on_ordinary_text():
+    for plain in ("Hello there.", "", "Use <function> in JavaScript", "a < b > c"):
+        assert strip_dsml_markup(plain) == plain
+
+
+def test_strip_dsml_markup_removes_scaffolding():
+    out = strip_dsml_markup("before " + _mangled() + " after")
+    assert "DSML" not in out
+    assert "<parameter" not in out
+    assert "before" in out and "after" in out
+
+
+class _Msg:
+    """Stand-in for an OpenAI ChatCompletionMessage (mutable attributes)."""
+
+    def __init__(self, content, tool_calls=None):
+        self.content = content
+        self.tool_calls = tool_calls
+
+
+def test_recover_assigns_real_tool_call_objects():
+    msg = _Msg(_wellformed())
+    assert recover_dsml_tool_calls(msg) == 2
+    # The conversation loop accesses tc.function.name / .arguments / .id.
+    assert msg.tool_calls[0].id
+    assert msg.tool_calls[0].function.name == "terminal"
+    assert msg.tool_calls[0].function.arguments == '{"command": "ls -la /tmp", "timeout": 45}'
+    assert msg.content == "Let me look."
+
+
+def test_recover_is_noop_when_calls_already_structured():
+    sentinel = [object()]
+    msg = _Msg(_wellformed(), tool_calls=sentinel)
+    assert recover_dsml_tool_calls(msg) == 0
+    assert msg.tool_calls is sentinel
+    assert msg.content == _wellformed()  # untouched
+
+
+def test_recover_is_noop_on_plain_text():
+    msg = _Msg("just a normal answer")
+    assert recover_dsml_tool_calls(msg) == 0
+    assert msg.tool_calls is None
+    assert msg.content == "just a normal answer"
+
+
+def test_recover_never_raises_on_garbage():
+    class _Boom:
+        @property
+        def tool_calls(self):
+            raise RuntimeError("nope")
+
+    assert recover_dsml_tool_calls(_Boom()) == 0
+
+
+def test_sanitizer_strips_dsml_fragments_from_arguments():
+    """Sibling symptom: DSML tokens spliced into the *structured* arguments."""
+    from agent.message_sanitization import _repair_tool_call_arguments
+
+    raw = '{"limit": 428, "path": "/tmp/x" ' + BAR2 + "DSML" + BAR2 + "}"
+    assert json.loads(_repair_tool_call_arguments(raw, "read_file")) == {
+        "limit": 428,
+        "path": "/tmp/x",
+    }
+
+
+def test_sanitizer_leaves_valid_payload_mentioning_dsml_alone():
+    """A clean payload that merely *mentions* DSML must survive untouched."""
+    from agent.message_sanitization import _repair_tool_call_arguments
+
+    raw = '{"path": "/tmp/DSML notes.md", "content": "about DSML"}'
+    out = _repair_tool_call_arguments(raw, "write_file")
+    assert json.loads(out) == {"path": "/tmp/DSML notes.md", "content": "about DSML"}
+
+
+def test_conversation_loop_hook_exists_on_agent():
+    """The loop calls ``agent._recover_dsml_tool_calls`` — keep it bound.
+
+    Deliberately asserts the *wiring* (method present, mutates in place, no
+    ``self`` use) so a future refactor that renames or drops the forwarder fails
+    here instead of silently regressing to raw markup in the user's chat.
+    """
+    from run_agent import AIAgent
+
+    assert hasattr(AIAgent, "_recover_dsml_tool_calls")
+
+    msg = _Msg(_mangled())
+    recovered = AIAgent._recover_dsml_tool_calls(None, msg)  # type: ignore[arg-type]
+
+    assert recovered == 1
+    assert msg.tool_calls and msg.tool_calls[0].function.name == "terminal"
+    assert json.loads(msg.tool_calls[0].function.arguments) == {"command": "ls -la /tmp"}
+    assert msg.content == ""

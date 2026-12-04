@@ -181,6 +181,24 @@ def normalize_model_response(
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
         assistant_message.content = _coerce_content_text(assistant_message.content)
 
+    # DeepSeek DSML recovery. V4-family models — and relays that proxy them
+    # (sub2api, oneapi, …) — sometimes return tool calls as DSML markup in
+    # ``content`` with finish_reason="stop" instead of populating the structured
+    # ``tool_calls`` field. Left alone, that markup is treated as the model's
+    # final answer and posted verbatim to the user (raw ``<invoke>``/
+    # ``<parameter>`` scaffolding on Discord). Recover the calls here, before the
+    # content snapshots/relay below and the downstream tool-call handling feed on
+    # ``assistant_message``.
+    try:
+        _dsml_recovered = agent._recover_dsml_tool_calls(assistant_message)
+    except Exception:  # never let a parser bug break the turn
+        _dsml_recovered = 0
+    if _dsml_recovered:
+        logger.info(
+            "Recovered %d DeepSeek DSML tool call(s) from assistant content",
+            _dsml_recovered,
+        )
+
     # Agent-as-provider projection: splice the provider-agent's own tool work in as
     # call/result rows before this turn's assistant message; no-op for ordinary providers.
     splice_provider_projection(agent, response, messages)
