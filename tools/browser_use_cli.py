@@ -992,6 +992,9 @@ BROWSER_EXEC_SCHEMA = {
     # 烤鴨's real Zen browser. One action per call — open -> see -> click/type -> see.
     "description": (
         "Drive the user's real Zen browser (headed, his own logins, navigator.webdriver removed). "
+        "THIS TOOL IS THE INTERFACE — never shell out to ~/.hermes/scripts/zen.py from terminal, "
+        "and never drive a page with desktop tools (computer_use/xdotool/spectacle+vision). "
+        "Read state with `see` (elements) or `read` (text); screenshots are for canvas only. "
         "ONE action per call: open -> see -> click/type -> see. `see` lists numbered interactive "
         "elements (shadow DOM and same-origin iframes included); refs belong to the LAST see and go "
         "stale after any navigation, so re-run see instead of retrying an old number. For canvas/"
