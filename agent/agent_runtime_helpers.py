@@ -3340,6 +3340,30 @@ def looks_like_degenerate_final(text: str, user_message: Any = None) -> bool:
 _HANDOFF_SUMMARY_HEAD_CHARS = 400
 
 
+def _handoff_tags_open_lines(text: str) -> bool:
+    """Whether BOTH handoff tags open their own line in the prose body.
+
+    The old test was "``<analysis>`` anywhere in the first 400 chars and ``<summary>`` anywhere",
+    which fires on a normal answer that merely TALKS about the tags (measured 2026-12-04: a reply
+    explaining this very guard was re-prompted as an internal summary). Fenced code is skipped so
+    quoting the format in an example stays safe; a real handoff always opens on a line.
+    """
+    body_lines: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence and stripped:
+            body_lines.append(stripped)
+    if not body_lines:
+        return False
+    opens_analysis = any(ln.startswith("<analysis>") for ln in body_lines[:8])
+    has_summary_line = any(ln.startswith("<summary>") for ln in body_lines)
+    return opens_analysis and has_summary_line
+
+
 def looks_like_handoff_summary(text: str) -> bool:
     """Whether a stop-path text is a compaction/handoff summary rather than an answer."""
     t = (text or "").strip()
@@ -3351,8 +3375,7 @@ def looks_like_handoff_summary(text: str) -> bool:
     # guard keeps a short legit answer that merely starts with the tag out of the net.
     if t.startswith("<summary>") and len(t) > 400:
         return True
-    head = t[:_HANDOFF_SUMMARY_HEAD_CHARS].lower()
-    return "<analysis>" in head and "<summary>" in t.lower()
+    return _handoff_tags_open_lines(t)
 
 
 def tool_results_this_turn(messages: list[dict[str, Any]]) -> int:
