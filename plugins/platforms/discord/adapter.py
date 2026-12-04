@@ -5078,6 +5078,19 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             raw = self._gate_env("DISCORD_FREE_RESPONSE_CHANNELS")
         return self._gate_csv_set(raw)
 
+    def _discord_force_thread_channels(self) -> set:
+        """Channel IDs/names where EVERY message gets its own thread.
+
+        Unlike free-response channels (which the auto-thread block skips),
+        these channels force thread creation for every user message — plain
+        text and replies included — turning the channel into a pure thread
+        entry point (user directive 2026-08-08).
+        """
+        raw = self.config.extra.get("force_thread_channels")
+        if raw is None:
+            raw = self._gate_env("DISCORD_FORCE_THREAD_CHANNELS")
+        return self._gate_csv_set(raw)
+
     def _raw_mentioned_user_ids(self, message: Any) -> set:
         """Extract user-mention IDs (``<@ID>`` and legacy ``<@!ID>``) from raw content,
         since ``message.mentions`` isn't always populated (mobile/edited/relayed)."""
@@ -6147,12 +6160,23 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         if not is_thread and not isinstance(message.channel, discord.DMChannel):
             no_thread_channels = self._get_no_thread_channels()
             # Voice-linked and reply exclusions live in the auto-thread gate below, not in skip_thread.
+            force_thread = bool(channel_keys & self._discord_force_thread_channels())
             skip_thread = bool(channel_keys & no_thread_channels) or (
                 is_free_channel and not self._discord_free_response_auto_thread()
             )
+            if force_thread:
+                # Forced-thread channels override the free-response skip so
+                # every message becomes its own thread (user directive
+                # 2026-08-08) — the channel is a pure thread entry point.
+                skip_thread = False
             auto_thread = self._extra_or_env_flag("auto_thread", "DISCORD_AUTO_THREAD", "true", truthy=True)
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
-            if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
+            if (
+                auto_thread
+                and not skip_thread
+                and not is_voice_linked_channel
+                and (force_thread or not is_reply_message)
+            ):
                 thread = await self._auto_create_thread(message)
                 if thread:
                     parent_channel_id = str(message.channel.id)
@@ -6195,6 +6219,47 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             msg_type = self._attachment_message_type(all_attachments[0])
         else:
             msg_type = MessageType.TEXT
+        # Voice messages always get their own thread (user directive
+        # 2026-08-08): every voice note becomes an isolated task session, and
+        # the main channel stays clean. The auto-thread block above skips
+        # free-response channels, so voice notes would otherwise stay inline —
+        # force a thread here regardless of channel policy. Messages already
+        # inside a thread (or DMs) are unaffected: the follow-up voice note
+        # stays in its existing thread/session.
+        if (
+            not is_thread
+            and not isinstance(message.channel, discord.DMChannel)
+            and msg_type == MessageType.VOICE
+        ):
+            _voice_thread = await self._auto_create_thread(message)
+            if _voice_thread:
+                parent_channel_id = str(message.channel.id)
+                is_thread = True
+                thread_id = str(_voice_thread.id)
+                auto_threaded_channel = _voice_thread
+                # Pre-seed dedup (mirrors the auto-thread block above): the
+                # thread-starter MESSAGE_CREATE event must not re-trigger a
+                # second agent run.
+                self._dedup.is_duplicate(str(_voice_thread.id))
+                await self._threads.mark_async(thread_id)
+                # Voice notes carry no text, so the placeholder thread name is
+                # generic ("Hermes"); give it a timestamped voice-task title.
+                try:
+                    _voice_ts = dt.datetime.now().strftime("%m-%d %H:%M")
+                    await _voice_thread.edit(name=f"🎙️ 語音任務 {_voice_ts}")
+                except Exception as _rename_exc:
+                    logger.debug(
+                        "[%s] Voice thread rename failed (non-fatal): %s",
+                        self.name,
+                        _rename_exc,
+                    )
+            else:
+                # Thread creation failed — fall back to the inline path so the
+                # voice note is still transcribed and processed, never lost.
+                logger.warning(
+                    "[%s] Voice-message thread creation failed; processing inline",
+                    self.name,
+                )
         effective_channel = auto_threaded_channel or message.channel
         if isinstance(message.channel, discord.DMChannel):
             chat_type = "dm"

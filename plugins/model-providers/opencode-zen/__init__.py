@@ -89,22 +89,45 @@ class OpenCodeGoProfile(ProviderProfile):
                                     fetched_at=datetime.now(UTC), windows=tuple(windows))
 
     def build_api_kwargs_extras(
-        self, *, reasoning_config: dict | None = None, model: str | None = None, **context
+        self, *, reasoning_config: dict | None = None, model: str | None = None,
+        session_id: str | None = None, **context
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        extra_body: dict[str, Any] = {}
+        top_level: dict[str, Any] = {}
+
+        if session_id:
+            # OpenCode Go requires per-conversation session affinity on its
+            # chat/completions route: deepseek-v4-flash is rejected with
+            # HTTP 400 "Model is unavailable" unless an opaque
+            # x-opencode-session header is sent. Value is the Hermes
+            # conversation session id — stable across turns, rotates
+            # naturally on session rotation/compression, and never leaks to
+            # other providers (profile-scoped). See
+            # NousResearch/hermes-agent#81584. Deliberately does NOT
+            # impersonate the official CLI (no x-opencode-client / cli UA).
+            top_level["extra_headers"] = {"x-opencode-session": session_id}
+
         if _is_glm_5_2_model(model):
             # Native reasoning_effort knob (high/max); server default when unset/disabled.
             effort = re_.requested_effort(reasoning_config)
             if effort is None or effort == "none":
-                return {}, {}
+                return extra_body, top_level
             clamped = re_.clamp_effort(effort, re_.GLM52_EFFORTS, re_.GLM52_OVERRIDES)
-            return {}, {"reasoning_effort": clamped if clamped in re_.GLM52_EFFORTS else "high"}
+            top_level["reasoning_effort"] = clamped if clamped in re_.GLM52_EFFORTS else "high"
+            return extra_body, top_level
         if _flat_model_name(model).startswith("kimi-k2"):
             if not isinstance(reasoning_config, dict):
-                return {}, {}
-            return re_.thinking_toggle_extras(reasoning_config, re_.KIMI_K2_EFFORTS)
+                return extra_body, top_level
+            eb, tl = re_.thinking_toggle_extras(reasoning_config, re_.KIMI_K2_EFFORTS)
+            extra_body.update(eb or {})
+            top_level.update(tl or {})
+            return extra_body, top_level
         if _is_deepseek_thinking_model(model):
-            return re_.thinking_toggle_extras(reasoning_config, re_.DEEPSEEK_V4_EFFORTS, re_.DEEPSEEK_V4_OVERRIDES)
-        return {}, {}
+            eb, tl = re_.thinking_toggle_extras(reasoning_config, re_.DEEPSEEK_V4_EFFORTS, re_.DEEPSEEK_V4_OVERRIDES)
+            extra_body.update(eb or {})
+            top_level.update(tl or {})
+            return extra_body, top_level
+        return extra_body, top_level
 
 
 class OpenCodeZenProfile(ProviderProfile):
