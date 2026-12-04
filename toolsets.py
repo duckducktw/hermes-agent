@@ -14,10 +14,7 @@ _HERMES_CORE_TOOLS = [
     "read_file", "write_file", "patch", "search_files",
     "vision_analyze", "image_generate",
     "skills_list", "skill_view", "skill_manage",
-    "browser_exec",  # Python over CDP (browser-harness)
-    "browser_zen",  # THE browser for 烤鴨: his real Zen, headed, one action per call
-    "browser_cdp", "browser_dialog",
-    "browser_vault",  # rides with the browser; deferred by default (tools.tool_search.defer)
+    "browser_exec",  # THE browser: 烤鴨's real Zen, headed, one action per call (tools/zen_driver.py)
     "text_to_speech",
     "todo_list", "memory",
     "session_search",
@@ -107,8 +104,9 @@ TOOLSETS = {
     # web_search from every session, because disabled toolsets are a strict
     # end-of-pipeline subtraction (#17309, #64503).
     "browser": _ts(
-        "Browser automation: drive a real browser with Python over CDP (navigate, "
-        "click, type, extract, screenshots), raw CDP, dialogs and vault logins",
+        "Browser automation: drive 烤鴨's real Zen browser, headed, one action per call "
+        "(open/see/click/type/read/shot). navigator.webdriver is removed, so sites don't "
+        "see a WebDriver client.",
         [t for t in _HERMES_CORE_TOOLS if t.startswith("browser_")],
     ),
     "cronjob": _ts(

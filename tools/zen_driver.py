@@ -1,29 +1,3 @@
-"""browser_zen — drive 烤鴨's real Zen browser, one action per call.
-
-Why this exists: Hermes' stock browser is ``browser_exec`` (browser-use / CDP over a
-headless Chromium). Two things 烤鴨 needs that it does not give:
-
-* **His own browser, headed.** The window is Zen on his desktop, so he can watch the
-  steps, log in by hand, or take over mid-task. Login state comes from a clone of his
-  real Zen profile (cookies/cert9/key4/extensions), so GitHub / Google / panels are
-  already signed in.
-* **Not looking like an automation client.** ``dom.webdriver.enabled=false`` in the
-  daemon makes ``navigator.webdriver`` report false at the engine level, and a small
-  shim re-applied after each navigation covers the prototype read.
-
-Shape: ONE tool, ONE action per call (open → see → click 12 → see …). ``see`` returns
-numbered interactive elements; refs belong to the last ``see`` and reset on navigation.
-That mirrors ego-lite's agent model: snapshot with refs, single action, snapshot again —
-instead of a throwaway script that nobody can watch or resume.
-
-The browser itself lives in a long-lived daemon (``~/.hermes/scripts/zen.py _serve``)
-so the WebDriver survives between tool calls; this module is the tool-facing client.
-
-Anti-detection lives in the daemon, not here: ``dom.webdriver.enabled=false`` plus a
-temporary extension (``~/.zen-agent-ext``) that DELETES ``navigator.webdriver`` in the
-page's MAIN world at ``document_start``. Verified on bot.sannysoft.com: WebDriver (New)
-= missing (passed), WebDriver Advanced = passed.
-"""
 from __future__ import annotations
 
 import json
@@ -117,41 +91,7 @@ def _render(out: dict) -> str:
     return "\n".join(lines)
 
 
-SCHEMA = {
-    "name": "browser_zen",
-    "description": (
-        "Drive 烤鴨's real Zen browser (headed, his logins, not detectable as WebDriver). "
-        "ONE action per call — go open -> see -> click/type -> see. `see` returns numbered "
-        "interactive elements; refs belong to the LAST see and go stale after navigation. "
-        "Prefer this over browser_exec for anything on a live site: it is visible on his "
-        "desktop and he can take over. Actions: open, see, click, type, press, read, find, "
-        "wait, shot, tabs, back, forward, reload, eval, status."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "action": {
-                "type": "string",
-                "enum": ["open", "see", "click", "type", "press", "read", "find", "wait",
-                         "shot", "tabs", "back", "forward", "reload", "eval", "status"],
-                "description": "The single step to perform.",
-            },
-            "url": {"type": "string", "description": "open: URL to load. tabs: --new URL."},
-            "ref": {"type": "integer", "description": "click/type: element number from the last `see`."},
-            "text": {"type": "string",
-                     "description": "type: text to enter. click: fallback text match when ref is omitted. find: text to locate."},
-            "key": {"type": "string", "description": "press: key name (ENTER, TAB, ESCAPE, ...)."},
-            "js": {"type": "string", "description": "eval: JS expression; return a JSON-able value."},
-            "path": {"type": "string", "description": "shot: screenshot path (default /tmp/zen-<ts>.png)."},
-            "max": {"type": "integer", "description": "see: max elements (default 220). read: max chars (default 6000)."},
-            "enter": {"type": "boolean", "description": "type: press Enter after typing."},
-            "wait_for": {"type": "string", "description": "wait: text to wait for (default: fixed sleep)."},
-            "timeout_s": {"type": "integer", "description": "wait/overall timeout seconds (default 20 for wait, 180 per call)."},
-            "headless": {"type": "boolean", "description": "Start the browser without a window (only if no DISPLAY)."},
-        },
-        "required": ["action"],
-    },
-}
+
 
 _ACTIONS = {
     "open": lambda a: ("open", {"url": a.get("url", "")}),
@@ -173,25 +113,25 @@ _ACTIONS = {
 }
 
 
-def browser_zen(action: str = "", **kw) -> str:
-    """Tool handler: one browser step, returns text for the model."""
+def _status() -> str:
+    """Daemon/browser readiness, without booting anything."""
+    st = _call("ping", timeout=5)
+    if st.get("ok"):
+        return f"daemon up, browser {'ready' if st.get('ready') else 'not started'}"
+    return "daemon down (it starts automatically on the next action)"
+
+
+def run_action(action: str, **kw) -> str:
+    """Execute ONE browser step against the Zen daemon and return text for the model."""
     args = dict(kw)
-    args["action"] = action
     step = (action or "").strip().lower()
-
     if step == "status":
-        st = _call("ping", timeout=5)
-        if st.get("ok"):
-            return f"daemon up, browser {'ready' if st.get('ready') else 'not started'}"
-        return "daemon down (it starts automatically on the next action)"
-
+        return _status()
     if step not in _ACTIONS:
         return f"ERROR: unknown action {action!r}; use one of {sorted(_ACTIONS)} or status"
-
     up = _ensure_daemon(bool(args.get("headless")))
     if not up.get("ok"):
         return f"ERROR: {up.get('err')}"
-
     cmd, cmd_args = _ACTIONS[step](args)
     if cmd == "open" and not cmd_args.get("url"):
         return "ERROR: open needs a url"
@@ -199,23 +139,5 @@ def browser_zen(action: str = "", **kw) -> str:
     return _render(out)
 
 
-def browser_zen_available() -> bool:
-    """Available when the Zen driver script and selenium venv exist."""
+def driver_available() -> bool:
     return ZEN_SCRIPT.is_file() and VENV_PY.is_file()
-
-
-# Registration is what makes this a Hermes tool rather than a script.
-from tools.registry import registry  # noqa: E402
-
-
-registry.register(
-    name="browser_zen",
-    toolset="browser",
-    schema=SCHEMA,
-    handler=lambda args, **kw: browser_zen(
-        action=args.get("action", ""),
-        **{k: v for k, v in args.items() if k != "action"},
-    ),
-    check_fn=browser_zen_available,
-    emoji="🌐",
-)

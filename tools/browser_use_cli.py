@@ -988,18 +988,38 @@ def _dynamic_schema_overrides() -> dict:
 
 BROWSER_EXEC_SCHEMA = {
     "name": "browser_exec",
-    # Static fallback description, used only when the managed CLI is unavailable
-    "description": (_HEADER_BASE + _HELPERS_DIGEST
-                    + "\n\n(The browser-use CLI is not installed yet. Install it with `hermes tools` (Browser Automation → Browser Use).)"),
+    # LOCAL PATCH (browser-rewrite): the tool keeps its name but is now a step driver over
+    # 烤鴨's real Zen browser. One action per call — open -> see -> click/type -> see.
+    "description": (
+        "Drive the user's real Zen browser (headed, his own logins, navigator.webdriver removed). "
+        "ONE action per call: open -> see -> click/type -> see. `see` lists numbered interactive "
+        "elements; refs belong to the LAST see and go stale after any navigation, so re-run see "
+        "instead of retrying an old number. Actions: open, see, click, type, press, read, find, "
+        "wait, shot, tabs, back, forward, reload, eval, status."
+    ),
     "parameters": {
         "type": "object",
         "properties": {
-            "code": {"type": "string", "description": "Python code to execute using the pre-imported browser helpers. Use print(...) for any data you need back."},
-            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit for the shared default session."},
-            "timeout_s": {"type": "integer", "default": _DEFAULT_TIMEOUT_S,
-                          "description": f"Max seconds to wait for the code to finish (default {_DEFAULT_TIMEOUT_S}, max {_MAX_TIMEOUT_S})."},
+            "action": {
+                "type": "string",
+                "enum": ["open", "see", "click", "type", "press", "read", "find", "wait",
+                         "shot", "tabs", "back", "forward", "reload", "eval", "status"],
+                "description": "The single step to perform.",
+            },
+            "url": {"type": "string", "description": "open: URL to load; tabs: a URL for a new tab."},
+            "ref": {"type": "integer", "description": "click/type: element number from the last `see`."},
+            "text": {"type": "string",
+                     "description": "type: text to enter. click: fallback text match. find: text to locate."},
+            "key": {"type": "string", "description": "press: key name (ENTER, TAB, ESCAPE...)."},
+            "js": {"type": "string", "description": "eval: JS expression; return a JSON-able value."},
+            "path": {"type": "string", "description": "shot: screenshot path (default /tmp/zen-<ts>.png)."},
+            "max": {"type": "integer", "description": "see: max elements (220). read: max chars (6000)."},
+            "enter": {"type": "boolean", "description": "type: press Enter afterwards."},
+            "wait_for": {"type": "string", "description": "wait: text to wait for."},
+            "timeout_s": {"type": "integer", "description": "per-call timeout (default 180)."},
+            "headless": {"type": "boolean", "description": "run without a window (only if no DISPLAY)."},
         },
-        "required": ["code"],
+        "required": ["action"],
     },
 }
 
@@ -1032,12 +1052,23 @@ def _handle_browser_exec(args: dict, **kw):
         _exec_local_engine.reset(token)
 
 
+def _handle_browser_exec(args: dict, **kw):
+    """Registry handler: one Zen browser step (see tools/zen_driver.py)."""
+    from tools.zen_driver import run_action
+    return run_action(args.get("action", ""), **{k: v for k, v in args.items() if k != "action"})
+
+
+def browser_exec_available() -> bool:
+    """The Zen backend is available when the driver script and its venv exist."""
+    from tools.zen_driver import driver_available
+    return driver_available()
+
+
 registry.register(
     name="browser_exec",
-    toolset="browser-use",
+    toolset="browser",
     schema=BROWSER_EXEC_SCHEMA,
     handler=_handle_browser_exec,
     check_fn=browser_exec_available,
-    dynamic_schema_overrides=_dynamic_schema_overrides,
     emoji="🌐",
 )
