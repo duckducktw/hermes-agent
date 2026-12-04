@@ -1008,7 +1008,7 @@ BROWSER_EXEC_SCHEMA = {
                 "type": "string",
                 "enum": ["open", "see", "click", "type", "press", "read", "find", "wait",
                          "shot", "tabs", "back", "forward", "reload", "eval", "status",
-                         "mouse", "wheel", "keys"],
+                         "mouse", "wheel", "keys", "popup"],
                 "description": "The single step to perform.",
             },
             "url": {"type": "string", "description": "open: URL to load; tabs: a URL for a new tab."},
@@ -1036,6 +1036,10 @@ BROWSER_EXEC_SCHEMA = {
             "wait_url": {"type": "string", "description": "wait: substring the URL must contain (navigation done)."},
             "timeout_s": {"type": "integer", "description": "per-call timeout (default 180)."},
             "headless": {"type": "boolean", "description": "run without a window (only if no DISPLAY)."},
+            "session": {"type": "string",
+                        "description": "Conversation-scoped browser session. Each name gets its OWN Zen "
+                                       "window/daemon, so two conversations never fight over one tab. "
+                                       "Reuse the same name for every call in one task."},
         },
         "required": ["action"],
     },
@@ -1073,7 +1077,9 @@ def _handle_browser_exec(args: dict, **kw):
 def _handle_browser_exec(args: dict, **kw):
     """Registry handler: one Zen browser step (see tools/zen_driver.py)."""
     from tools.zen_driver import run_action
-    return run_action(args.get("action", ""), **{k: v for k, v in args.items() if k != "action"})
+    return run_action(args.get("action", ""),
+                      **{k: v for k, v in args.items() if k not in ("action", "session")},
+                      session=(args.get("session") or kw.get("session_id") or "default"))
 
 
 def browser_exec_available() -> bool:

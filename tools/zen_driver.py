@@ -8,19 +8,25 @@ import sys
 import time
 from pathlib import Path
 
-SOCK = Path("/tmp/zen-agent.sock")
+def _sock_for(session: str) -> Path:
+    safe = "".join(c if (c.isalnum() or c in "_.-") else "_" for c in (session or "default"))[:40]
+    return Path(f"/tmp/zen-agent-{safe or 'default'}.sock")
 ZEN_SCRIPT = Path.home() / ".hermes" / "scripts" / "zen.py"
 VENV_PY = Path.home() / ".hermes" / "hermes-agent" / "venv" / "bin" / "python"
 
 
 # ------------------------------------------------------------------ transport
-def _call(cmd: str, args: dict | None = None, timeout: float = 180) -> dict:
-    if not SOCK.exists():
+def _call(cmd: str, args: dict | None = None, timeout: float = 180,
+          session: str = "default") -> dict:
+    args = dict(args or {})
+    args.setdefault("session", session)
+    sock = _sock_for(session)
+    if not sock.exists():
         return {"ok": False, "err": "browser daemon not running"}
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
-        s.connect(str(SOCK))
+        s.connect(str(sock))
         s.sendall((json.dumps({"cmd": cmd, "args": args or {}}, ensure_ascii=False) + "\n").encode())
         buf = b""
         while not buf.endswith(b"\n"):
@@ -40,13 +46,13 @@ def _python_for_daemon() -> str:
     return str(VENV_PY if VENV_PY.is_file() else Path(sys.executable))
 
 
-def _ensure_daemon(headless: bool) -> dict:
-    st = _call("ping", timeout=4)
+def _ensure_daemon(headless: bool, session: str = "default") -> dict:
+    st = _call("ping", timeout=4, session=session)
     if st.get("ok"):
         return st
     if not ZEN_SCRIPT.is_file():
         return {"ok": False, "err": f"{ZEN_SCRIPT} missing"}
-    cmd = [_python_for_daemon(), str(ZEN_SCRIPT), "_serve"]
+    cmd = [_python_for_daemon(), str(ZEN_SCRIPT), "--session", session, "_serve"]
     if headless:
         cmd.append("--headless")
     env = dict(os.environ)
@@ -57,7 +63,7 @@ def _ensure_daemon(headless: bool) -> dict:
                      stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     for _ in range(60):
         time.sleep(0.5)
-        st = _call("ping", timeout=3)
+        st = _call("ping", timeout=3, session=session)
         if st.get("ok"):
             return st
     return {"ok": False, "err": "browser daemon did not come up (see ~/.hermes/logs/zen-agent.log)"}
@@ -112,6 +118,7 @@ _ACTIONS = {
     "forward": lambda a: ("forward", {}),
     "reload": lambda a: ("reload", {}),
     "eval": lambda a: ("eval", {"js": a.get("js", "return null")}),
+    "popup": lambda a: ("popup", {"timeout": a.get("timeout_s", 10)}),
     # canvas / map / grid work — viewport CSS pixels, no DOM to click
     "mouse": lambda a: ("mouse", {"kind": a.get("kind") or "click", "x": a.get("x", 0),
                                   "y": a.get("y", 0), "x2": a.get("x2"), "y2": a.get("y2")}),
@@ -120,9 +127,9 @@ _ACTIONS = {
 }
 
 
-def _status() -> str:
+def _status(session: str = "default") -> str:
     """Daemon/browser readiness, without booting anything."""
-    st = _call("ping", timeout=5)
+    st = _call("ping", timeout=5, session=session)
     if st.get("ok"):
         return f"daemon up, browser {'ready' if st.get('ready') else 'not started'}"
     return "daemon down (it starts automatically on the next action)"
@@ -132,11 +139,12 @@ def run_action(action: str, **kw) -> str:
     """Execute ONE browser step against the Zen daemon and return text for the model."""
     args = dict(kw)
     step = (action or "").strip().lower()
+    session = str(kw.pop("session", "") or "default")
     if step == "status":
-        return _status()
+        return _status(session)
     if step not in _ACTIONS:
         return f"ERROR: unknown action {action!r}; use one of {sorted(_ACTIONS)} or status"
-    up = _ensure_daemon(bool(args.get("headless")))
+    up = _ensure_daemon(bool(args.get("headless")), session)
     if not up.get("ok"):
         return f"ERROR: {up.get('err')}"
     cmd, cmd_args = _ACTIONS[step](args)
@@ -146,7 +154,7 @@ def run_action(action: str, **kw) -> str:
     if cmd == "wait":
         # the socket must outlive the condition wait, or a normal timeout looks like a crash
         call_timeout = max(call_timeout, float(cmd_args.get("timeout") or 20) + 15)
-    out = _call(cmd, cmd_args, timeout=call_timeout)
+    out = _call(cmd, cmd_args, timeout=call_timeout, session=session)
     return _render(out)
 
 
