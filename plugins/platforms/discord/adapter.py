@@ -4487,13 +4487,21 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             pass
 
     def _reply_mention_prefix(self, content: str, *keys: Optional[str]) -> str:
-        """Prepend ``-# <@user_id>`` (Discord subtext mention) when the conversation has a speaker."""
+        """Open with ``-# @name`` — the last speaker's display name in Discord subtext.
+
+        A real ``<@id>`` token does NOT survive the subtext line (measured 2026-12-04: it renders as
+        plain/dead text and never pings), so the plain name is what actually shows who the reply is
+        for. Underscores/asterisks are escaped so a name like ``duck_duck`` keeps its underscores.
+        """
         try:
             store = getattr(self, "_last_human_sender", None) or {}
             record = next((store[str(k)] for k in keys if k and str(k) in store), None)
             if not record or not record[0]:
                 return content
-            head = f"-# <@{record[0]}>"
+            name = (record[1] or "").strip() or record[0]
+            for ch in ("\\", "_", "*", "`", "~", "|"):
+                name = name.replace(ch, "\\" + ch)
+            head = f"-# @{name}"
             if str(content or "").startswith(head):
                 return content
             return f"{head}\n{content}"
