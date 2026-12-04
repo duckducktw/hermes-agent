@@ -93,12 +93,16 @@ def _browser_dialog_check() -> bool:
     return _browser_cdp_check()
 
 
-registry.register(
-    name="browser_dialog",
-    toolset="browser-cdp",
-    schema=BROWSER_DIALOG_SCHEMA,
-    handler=lambda args, **kw: browser_dialog(action=args.get("action", ""), prompt_text=args.get("prompt_text"),
-                                              dialog_id=args.get("dialog_id"), task_id=kw.get("task_id")),
-    check_fn=_browser_dialog_check,
-    emoji="💬",
-)
+# LOCAL PATCH (browser-rewrite): this tool's surface is retired — browser_exec is the ONE
+# browser tool now. The module stays importable (internal callers still use the helpers),
+# it just no longer registers anything with the tool registry.
+# registry.register(
+#     name="browser_dialog",
+#     toolset="browser-cdp",
+#     schema=BROWSER_DIALOG_SCHEMA,
+#     handler=lambda args, **kw: browser_dialog(action=args.get("action", ""), prompt_text=args.get("prompt_text"),
+#                                               dialog_id=args.get("dialog_id"), task_id=kw.get("task_id")),
+#     check_fn=_browser_dialog_check,
+#     emoji="💬",
+# )
+#

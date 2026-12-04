@@ -496,14 +496,18 @@ def _browser_cdp_check() -> bool:
     return bool(browser_exec_available() and get_cdp_override_raw())
 
 
-registry.register(
-    name="browser_cdp",
-    toolset="browser-cdp",
-    schema=BROWSER_CDP_SCHEMA,
-    handler=lambda args, **kw: browser_cdp(
-        method=args.get("method", ""), params=args.get("params"), target_id=args.get("target_id"),
-        frame_id=args.get("frame_id"), timeout=args.get("timeout", 30.0), task_id=kw.get("task_id"),
-    ),
-    check_fn=_browser_cdp_check,
-    emoji="🧪",
-)
+# LOCAL PATCH (browser-rewrite): this tool's surface is retired — browser_exec is the ONE
+# browser tool now. The module stays importable (internal callers still use the helpers),
+# it just no longer registers anything with the tool registry.
+# registry.register(
+#     name="browser_cdp",
+#     toolset="browser-cdp",
+#     schema=BROWSER_CDP_SCHEMA,
+#     handler=lambda args, **kw: browser_cdp(
+#         method=args.get("method", ""), params=args.get("params"), target_id=args.get("target_id"),
+#         frame_id=args.get("frame_id"), timeout=args.get("timeout", 30.0), task_id=kw.get("task_id"),
+#     ),
+#     check_fn=_browser_cdp_check,
+#     emoji="🧪",
+# )
+#

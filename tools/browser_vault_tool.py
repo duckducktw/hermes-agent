@@ -734,11 +734,15 @@ from tools.registry import no_cache_check_fn, registry
 
 _check_vault_available = no_cache_check_fn(_check_vault_available)
 
-registry.register(
-    name="browser_vault",
-    toolset="browser",
-    schema=BROWSER_VAULT_SCHEMA,
-    handler=_handle_vault,
-    check_fn=_check_vault_available,
-    emoji="🔐",
-)
+# LOCAL PATCH (browser-rewrite): this tool's surface is retired — browser_exec is the ONE
+# browser tool now. The module stays importable (internal callers still use the helpers),
+# it just no longer registers anything with the tool registry.
+# registry.register(
+#     name="browser_vault",
+#     toolset="browser",
+#     schema=BROWSER_VAULT_SCHEMA,
+#     handler=_handle_vault,
+#     check_fn=_check_vault_available,
+#     emoji="🔐",
+# )
+#
