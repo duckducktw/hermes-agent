@@ -1660,6 +1660,10 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         else:
             msg_guild = getattr(message, "guild", None)
             is_dm = isinstance(message.channel, discord.DMChannel) or msg_guild is None
+            if is_dm and self._extra_or_env_flag(
+                "disable_dms", "DISCORD_DISABLE_DMS", "false", truthy=True,
+            ):
+                return False, False
             msg_channel_ids = None
             if not is_dm:
                 msg_channel_ids = {str(message.channel.id)}
