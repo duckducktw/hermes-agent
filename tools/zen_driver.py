@@ -52,7 +52,7 @@ def _ensure_daemon(headless: bool, session: str = "default") -> dict:
         return st
     if not ZEN_SCRIPT.is_file():
         return {"ok": False, "err": f"{ZEN_SCRIPT} missing"}
-    cmd = [_python_for_daemon(), str(ZEN_SCRIPT), "--session", session, "_serve"]
+    cmd = [_python_for_daemon(), str(ZEN_SCRIPT), "--session", session, "start"]
     if headless:
         cmd.append("--headless")
     env = dict(os.environ)
