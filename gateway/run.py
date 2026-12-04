@@ -715,6 +715,22 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     if str(text).strip().startswith(INTERRUPT_WAITING_FOR_MODEL_PREFIX):
         return ""
 
+    # LOCAL PATCH (no-internal-dump): compaction/handoff summaries are internal
+    # context bookkeeping. In-loop compaction can end a turn with the generated
+    # <analysis>/<summary> handoff block as its final text, which then gets
+    # posted to the chat as if it were an assistant reply. Suppress the body.
+    # LOCAL PATCH (handoff-summary-answer): the turn loop re-prompts twice before this
+    # point, so reaching here means the model kept summarising instead of answering.
+    # Never deliver silence: say what happened and that the work is preserved.
+    _body = str(text).strip()
+    if _body.startswith("<analysis>") or (
+        "<analysis>" in _body and "<summary>" in _body and len(_body) > 1200
+    ):
+        return (
+            "⚠️ 這輪模型只吐出內部分析／交接摘要、沒有給答案（內容已丟棄，沒有貼出來）。"
+            "進度都在，回一句「繼續」我從斷點接著做。"
+        )
+
     redacted = _redact_gateway_user_facing_secrets(str(text))
     if _looks_like_gateway_provider_error(redacted):
         return _gateway_provider_error_reply(redacted)
