@@ -103,6 +103,7 @@ _ACTIONS = {
     "read": lambda a: ("read", {"max": a.get("max", 6000)}),
     "find": lambda a: ("find", {"text": a.get("text", ""), "max": 10}),
     "wait": lambda a: ("wait", {"seconds": 2, "for": a.get("wait_for"),
+                                "url_contains": a.get("wait_url"),
                                 "timeout": a.get("timeout_s", 20)}),
     "shot": lambda a: ("shot", {"path": a.get("path")}),
     "tabs": lambda a: ("tabs", {"new": a.get("url")}),
@@ -135,7 +136,11 @@ def run_action(action: str, **kw) -> str:
     cmd, cmd_args = _ACTIONS[step](args)
     if cmd == "open" and not cmd_args.get("url"):
         return "ERROR: open needs a url"
-    out = _call(cmd, cmd_args, timeout=float(args.get("timeout_s") or 180))
+    call_timeout = float(args.get("timeout_s") or 180)
+    if cmd == "wait":
+        # the socket must outlive the condition wait, or a normal timeout looks like a crash
+        call_timeout = max(call_timeout, float(cmd_args.get("timeout") or 20) + 15)
+    out = _call(cmd, cmd_args, timeout=call_timeout)
     return _render(out)
 
 
