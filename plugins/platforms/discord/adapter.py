@@ -3257,12 +3257,15 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             if self._is_forum_parent(channel):
                 result = await self._send_to_forum(channel, content)
                 return await self._record_response_async(reply_to, result, content, final_delivery, metadata)
-            formatted = self.format_message(
-                # LOCAL PATCH (reply-mention): final deliveries open with the last speaker's
-                # subtext mention; interim progress messages stay bare.
-                self._reply_mention_prefix(content, thread_id, chat_id)
-                if final_delivery else content
-            )
+            # LOCAL PATCH (reply-mention): final deliveries open with the last speaker's
+            # subtext mention; interim progress messages stay bare. The mention needs an
+            # explicit allowed_mentions grant because this profile denies user pings globally.
+            _delivery_content, _mention_am = content, None
+            if final_delivery:
+                _delivery_content = self._reply_mention_prefix(content, thread_id, chat_id)
+                if _delivery_content is not content:
+                    _mention_am = self._reply_mention_allowed(thread_id, chat_id)
+            formatted = self.format_message(_delivery_content)
             chunks = self._cap_split_chunks(
                 self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
             )
@@ -3273,8 +3276,11 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                     chunk_reference = reference
                 else:  # "first" (default) or "off"
                     chunk_reference = reference if i == 0 else None
+                _send_kwargs = {"content": chunk, "reference": chunk_reference}
+                if _mention_am is not None:
+                    _send_kwargs["allowed_mentions"] = _mention_am
                 try:
-                    msg = await channel.send(content=chunk, reference=chunk_reference)
+                    msg = await channel.send(**_send_kwargs)
                 except Exception as e:
                     if chunk_reference is not None and self._is_reply_reference_rejected(e):
                         logger.warning(
@@ -3282,7 +3288,8 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                             self.name, reply_to,
                         )
                         reference = None
-                        msg = await channel.send(content=chunk, reference=None)
+                        _send_kwargs["reference"] = None
+                        msg = await channel.send(**_send_kwargs)
                     else:
                         raise
                 message_ids.append(str(msg.id))
@@ -3431,7 +3438,11 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             msg = channel.get_partial_message(int(message_id))
             # LOCAL PATCH (reply-mention): only the finalize edit carries the sender mention —
             # mid-stream preview edits stay bare so the subtext line doesn't flicker per tick.
-            _delivery_content = self._reply_mention_prefix(content, chat_id) if finalize else content
+            _delivery_content, _mention_am = content, None
+            if finalize:
+                _delivery_content = self._reply_mention_prefix(content, chat_id)
+                if _delivery_content is not content:
+                    _mention_am = self._reply_mention_allowed(chat_id)
             formatted = self.format_message(_delivery_content)
             _preview_key = (str(chat_id), str(message_id))
             _saturated_preview = False
@@ -3441,7 +3452,8 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             # Pre-flight oversize: final edits split-and-deliver; streaming edits truncate in place.
             if len(formatted) > self.MAX_MESSAGE_LENGTH:
                 if finalize:
-                    return await self._edit_overflow_split(channel, msg, message_id, _delivery_content)
+                    return await self._edit_overflow_split(
+                        channel, msg, message_id, _delivery_content, allowed_mentions=_mention_am)
                 formatted = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)[0]
                 _saturated_preview = True
                 # Saturated-preview dedup: past the cap every edit is the same text; skip until finalize.
@@ -3453,14 +3465,18 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                 # Content shrank under the cap: clear saturation state so dedup can't mask a real edit.
                 self._last_overflow_preview.pop(_preview_key, None)
             try:
-                await msg.edit(content=formatted)
+                if _mention_am is not None:
+                    await msg.edit(content=formatted, allowed_mentions=_mention_am)
+                else:
+                    await msg.edit(content=formatted)
                 if _saturated_preview:
                     self._last_overflow_preview[_preview_key] = formatted
             except Exception as edit_err:
                 # Reactive split: format_message inflation can exceed 2,000 (50035) even after pre-flight.
                 if self._is_length_overflow_error(edit_err):
                     if finalize:
-                        return await self._edit_overflow_split(channel, msg, message_id, _delivery_content)
+                        return await self._edit_overflow_split(
+                            channel, msg, message_id, _delivery_content, allowed_mentions=_mention_am)
                     truncated = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)[0]
                     if self._last_overflow_preview.get(_preview_key) == truncated:
                         # Saturated-preview dedup (see pre-flight path above).
@@ -3496,6 +3512,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
 
     async def _edit_overflow_split(
         self, channel: Any, msg: Any, message_id: str, content: str,
+        allowed_mentions: Any = None,
     ) -> SendResult:
         """Deliver an oversized final edit: edit ``message_id`` with chunk 1, send chunks 2..N as
         replies to the previous. Returns ``message_id=<last-id>`` + ``continuation_message_ids``.
@@ -3503,12 +3520,15 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         delivers the tail; only a first-chunk edit failure returns ``success=False``."""
         formatted = self.format_message(content)
         chunks = self._cap_split_chunks(self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH))
+        _first_kwargs = {"content": chunks[0] if chunks else formatted}
+        if allowed_mentions is not None:
+            _first_kwargs["allowed_mentions"] = allowed_mentions
         if len(chunks) <= 1:
             # Defensive: pre-flight should guarantee >1 chunk; otherwise edit normally.
-            await msg.edit(content=chunks[0] if chunks else formatted)
+            await msg.edit(**_first_kwargs)
             return SendResult(success=True, message_id=message_id)
         try:
-            await msg.edit(content=chunks[0])
+            await msg.edit(**_first_kwargs)
         except Exception as e:
             logger.error(
                 "[%s] Overflow split: first-chunk edit failed: %s", self.name, e, exc_info=True,
@@ -4487,26 +4507,37 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             pass
 
     def _reply_mention_prefix(self, content: str, *keys: Optional[str]) -> str:
-        """Open with ``-# @name`` — the last speaker's display name in Discord subtext.
-
-        A real ``<@id>`` token does NOT survive the subtext line (measured 2026-12-04: it renders as
-        plain/dead text and never pings), so the plain name is what actually shows who the reply is
-        for. Underscores/asterisks are escaped so a name like ``duck_duck`` keeps its underscores.
-        """
+        """Open with ``-# <@user_id>`` — a real mention of the last speaker in this conversation."""
         try:
             store = getattr(self, "_last_human_sender", None) or {}
             record = next((store[str(k)] for k in keys if k and str(k) in store), None)
             if not record or not record[0]:
                 return content
-            name = (record[1] or "").strip() or record[0]
-            for ch in ("\\", "_", "*", "`", "~", "|"):
-                name = name.replace(ch, "\\" + ch)
-            head = f"-# @{name}"
+            head = f"-# <@{record[0]}>"
             if str(content or "").startswith(head):
                 return content
             return f"{head}\n{content}"
         except Exception:
             return content
+
+    def _reply_mention_allowed(self, *keys: Optional[str]):
+        """``allowed_mentions`` that permits ONLY this conversation's last speaker.
+
+        The profile config denies user pings wholesale (``discord.allow_mentions.users: false``), so
+        a ``<@id>`` in the content would be stripped and render as dead text (measured 2026-12-04).
+        This re-enables exactly one user for the prefixed delivery — nothing else can be pinged.
+        """
+        try:
+            store = getattr(self, "_last_human_sender", None) or {}
+            record = next((store[str(k)] for k in keys if k and str(k) in store), None)
+            if not record or not record[0]:
+                return None
+            return discord.AllowedMentions(
+                users=[discord.Object(id=int(record[0]))],
+                everyone=False, roles=False, replied_user=False,
+            )
+        except Exception:
+            return None
 
     # LOCAL PATCH (handoff-silent-retry): an internal <analysis>/<summary> handoff is never chat
     # output, on any delivery path (final send, overflow split, streamed preview edit).
