@@ -255,9 +255,12 @@ def finish_text_response(
     # what lets a summary-stuck model be pushed more than once instead of dying after a single
     # round and leaving the user to type 繼續.
     _handoff_continuations = getattr(agent, "_handoff_continuations", 0)
+    # LOCAL PATCH (handoff-silent-retry): NO CAP. A summary-stuck model gets re-prompted for as
+    # long as it takes — the user's standing rule is "stay silent, never emit it, retry forever"
+    # rather than end the turn with a notice or a stub. _handoff_continuations is now a counter
+    # for logging only.
     _handoff_summary_final = (
         bool(getattr(agent, "_stall_guards", True))
-        and _handoff_continuations < _HANDOFF_MAX_CONTINUATIONS
         and (_tool_rows > 0 or _handoff_continuations > 0)
         and looks_like_handoff_summary(final_response)
     )
@@ -291,9 +294,9 @@ def finish_text_response(
         if _continuation_kind == "handoff_summary":
             logger.warning(
                 "Handoff-summary final: %d-char <analysis>/<summary> block ended the turn after "
-                "%d tool result(s) — re-prompting for the real answer (%d/%d)",
+                "%d tool result(s) — re-prompting for the real answer (attempt %d, uncapped)",
                 len(final_response or ""), _tool_rows,
-                _handoff_continuations + 1, _HANDOFF_MAX_CONTINUATIONS,
+                _handoff_continuations + 1,
             )
         elif _continuation_kind == "stall":
             logger.info(

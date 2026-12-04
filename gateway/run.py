@@ -723,13 +723,17 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     # point, so reaching here means the model kept summarising instead of answering.
     # Never deliver silence: say what happened and that the work is preserved.
     _body = str(text).strip()
-    if _body.startswith("<analysis>") or (
+    if _body.startswith("<analysis>") or _body.startswith("<summary>") or (
         "<analysis>" in _body and "<summary>" in _body and len(_body) > 1200
     ):
-        return (
-            "⚠️ 這輪模型只吐出內部分析／交接摘要、沒有給答案（內容已丟棄，沒有貼出來）。"
-            "進度都在，回一句「繼續」我從斷點接著做。"
+        # LOCAL PATCH (handoff-silent-retry): the user's standing rule is silence — an internal
+        # handoff summary must never reach the chat as a notice either. The in-loop guard retries
+        # without a cap, so reaching this point means only a stray path; deliver nothing.
+        logger.warning(
+            "Dropped internal handoff summary at the gateway boundary (%d chars); delivering silence",
+            len(_body),
         )
+        return ""
 
     redacted = _redact_gateway_user_facing_secrets(str(text))
     if _looks_like_gateway_provider_error(redacted):

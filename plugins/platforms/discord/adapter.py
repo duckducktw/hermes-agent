@@ -3235,6 +3235,14 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             thread_id = None
             if metadata and metadata.get("thread_id"):
                 thread_id = metadata["thread_id"]
+            # LOCAL PATCH (handoff-silent-retry): never post an internal handoff summary, on any
+            # path. Reported as delivered so the delivery ledger does not replay it.
+            if self._looks_like_internal_summary(content):
+                logger.warning(
+                    "[%s] Dropped internal handoff summary before send (%d chars) chat=%s",
+                    self.name, len(content or ""), chat_id,
+                )
+                return SendResult(success=True)
             nonconversational = _metadata_marks_nonconversational(metadata)
             final_delivery = bool(metadata and metadata.get("notify"))
             if thread_id:
@@ -3409,6 +3417,15 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         """
         if not self._client:
             return SendResult(success=False, error="Not connected")
+        # LOCAL PATCH (handoff-silent-retry): the streamed preview is a delivery path too — once
+        # the accumulation turns into an <analysis>/<summary> handoff, stop editing instead of
+        # painting the internal dump into the chat.
+        if self._looks_like_internal_summary(content):
+            logger.warning(
+                "[%s] Dropped internal handoff summary before edit (%d chars) chat=%s",
+                self.name, len(content or ""), chat_id,
+            )
+            return SendResult(success=True, message_id=message_id)
         try:
             channel = await self._resolve_channel(chat_id)
             msg = channel.get_partial_message(int(message_id))
@@ -4482,6 +4499,16 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             return f"{head}\n{content}"
         except Exception:
             return content
+
+    # LOCAL PATCH (handoff-silent-retry): an internal <analysis>/<summary> handoff is never chat
+    # output, on any delivery path (final send, overflow split, streamed preview edit).
+    @staticmethod
+    def _looks_like_internal_summary(content: str) -> bool:
+        try:
+            from agent.agent_runtime_helpers import looks_like_handoff_summary
+            return bool(looks_like_handoff_summary(content))
+        except Exception:
+            return False
 
     def format_message(self, content: str) -> str:
         """Format for Discord: GFM tables become bullet lists (Discord doesn't render pipe tables)."""

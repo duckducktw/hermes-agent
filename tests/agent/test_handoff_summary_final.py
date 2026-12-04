@@ -109,17 +109,20 @@ class TestHandoffSummaryFinal:
         # Third re-prompt onward switches to the hard nudge (call 4 sees it).
         assert _last_user_row(loop_agent, 4) == _HANDOFF_SUMMARY_HARD_NUDGE
 
-    def test_handoff_summary_is_bounded_and_stored_as_stub(self, loop_agent):
-        """Re-prompt is bounded at _HANDOFF_MAX_CONTINUATIONS — and the block must NOT
-        become the stored assistant row (it would be replayed on every later call and the model
-        imitates its own summary)."""
-        result = _run(loop_agent, [_tool_round("call_1")] + [_final(HANDOFF)] * 6)
+    def test_handoff_summary_is_reprompted_without_a_cap(self, loop_agent):
+        """LOCAL PATCH (handoff-silent-retry): there is NO retry cap. A model stuck in
+        summary-mode is pushed until it actually answers — 25 rounds is far past the old
+        five-round budget — and the block never becomes the stored assistant row."""
+        rounds = 25
+        result = _run(
+            loop_agent,
+            [_tool_round("call_1")] + [_final(HANDOFF)] * rounds + [_final("工作簿建好了，3 個工作表。")],
+        )
 
-        assert loop_agent.client.chat.completions.create.call_count == 2 + _HANDOFF_MAX_CONTINUATIONS
-        assert result["final_response"] == _HANDOFF_SUMMARY_STUB
-        assert result["messages"][-1].get("content") == _HANDOFF_SUMMARY_STUB
-        # The delivered stub must not tell the user to keep the turn alive by hand.
-        assert "繼續" not in _HANDOFF_SUMMARY_STUB
+        assert result["final_response"] == "工作簿建好了，3 個工作表。"
+        assert loop_agent.client.chat.completions.create.call_count == 2 + rounds
+        assert _last_user_row(loop_agent, 1 + rounds) == _HANDOFF_SUMMARY_HARD_NUDGE
+        assert HANDOFF not in [m.get("content") for m in result["messages"]]
 
     def test_handoff_summary_without_tool_work_is_not_reprompted(self, loop_agent):
         result = _run(loop_agent, [_final(HANDOFF)])

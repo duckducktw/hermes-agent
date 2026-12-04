@@ -3347,6 +3347,10 @@ def looks_like_handoff_summary(text: str) -> bool:
         return False
     if t.startswith("<analysis>"):
         return True
+    # LOCAL PATCH (handoff-silent-retry): the compaction genre also opens with <summary>. Length
+    # guard keeps a short legit answer that merely starts with the tag out of the net.
+    if t.startswith("<summary>") and len(t) > 400:
+        return True
     head = t[:_HANDOFF_SUMMARY_HEAD_CHARS].lower()
     return "<analysis>" in head and "<summary>" in t.lower()
 
