@@ -1750,6 +1750,11 @@ DEFAULT_CONFIG = {
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium
+        # Per-network allowlist: CIDRs (list or comma-separated string) whose
+        # addresses bypass private-IP blocking WITHOUT disabling it globally,
+        # e.g. ["100.64.0.0/10"] for a Tailscale/headscale tailnet.  The
+        # cloud-metadata floor (169.254.169.254 etc.) stays blocked regardless.
+        "allow_private_networks": [],
         # CIDR blocks a local TUN proxy answers DNS with (Mihomo/Clash fake-ip, Surge enhanced).
         # Answers inside these blocks are the proxy's sentinels, not internal hosts, so the guard
         # dials them instead of rejecting them as private. Empty = normal private-address verdict.

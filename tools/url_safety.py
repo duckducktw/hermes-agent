@@ -114,6 +114,79 @@ _FAKE_IP_UNDECLARABLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
 _allow_private_resolved, _cached_allow_private = False, False
 _fake_ip_resolved, _cached_fake_ip_ranges = False, ()
 
+# ---------------------------------------------------------------------------
+# Per-network allowlist — permit specific private CIDRs (e.g. the Tailscale
+# range 100.64.0.0/10) WITHOUT disabling private-IP blocking globally.
+# ---------------------------------------------------------------------------
+# Resolved from ``security.allow_private_networks`` in config.yaml: a list (or
+# comma/space-separated string) of CIDR strings.  Addresses inside these
+# networks bypass the ordinary private/internal block decision in
+# ``_is_blocked_ip``.  The always-blocked cloud-metadata floor is evaluated by
+# the callers BEFORE ``_is_blocked_ip`` (``_is_always_blocked_ip`` /
+# ``is_always_blocked_url``), so allowlisting a range can never re-open
+# 169.254.169.254 / metadata.google.internal.
+_allowlist_resolved = False
+_cached_allowlisted_networks: tuple = ()
+
+
+def _resolve_allowlisted_private_networks() -> tuple:
+    """Parse ``security.allow_private_networks`` into ``ip_network`` objects."""
+    try:
+        from hermes_cli.config import read_raw_config
+        cfg = read_raw_config()
+        sec = cfg.get("security", {})
+        raw = sec.get("allow_private_networks") if isinstance(sec, dict) else None
+    except Exception:
+        return ()
+    if not raw:
+        return ()
+    if isinstance(raw, str):
+        # Accept a JSON list (``["100.64.0.0/10"]``) or a bare comma/space
+        # separated string (``100.64.0.0/10, 192.168.0.0/16``).
+        text = raw.strip()
+        parsed = None
+        if text.startswith("["):
+            try:
+                import json as _json
+                parsed = _json.loads(text)
+            except Exception:
+                parsed = None
+        if parsed is not None:
+            raw = parsed
+        else:
+            raw = [p for p in text.replace(",", " ").split() if p]
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    nets = []
+    for entry in raw:
+        try:
+            nets.append(ipaddress.ip_network(str(entry).strip(), strict=False))
+        except ValueError:
+            logger.warning(
+                "Ignoring invalid security.allow_private_networks entry: %r", entry
+            )
+    return tuple(nets)
+
+
+def _global_allowlisted_networks() -> tuple:
+    """Return the configured allowlisted private networks (cached per process)."""
+    global _allowlist_resolved, _cached_allowlisted_networks
+    # Multiplexed profile turns: config root is context-local, bypass the cache.
+    if get_hermes_home_override() is not None:
+        return _resolve_allowlisted_private_networks()
+    if _allowlist_resolved:
+        return _cached_allowlisted_networks
+    _allowlist_resolved = True
+    _cached_allowlisted_networks = _resolve_allowlisted_private_networks()
+    return _cached_allowlisted_networks
+
+
+def _is_allowlisted_private_ip(ip: _IPAddress) -> bool:
+    """Return True when *ip* is inside a user-allowlisted private CIDR."""
+    ip = _embedded_ipv4(ip)
+    nets = _global_allowlisted_networks()
+    return any(ip.version == net.version and ip in net for net in nets)
+
 
 def _global_allow_private_urls() -> bool:
     """True when the user has opted out of private-IP blocking. Priority: ``HERMES_ALLOW_PRIVATE_URLS``
@@ -150,8 +223,11 @@ def _resolve_allow_private_urls() -> bool:
 def _reset_allow_private_cache() -> None:
     """Reset the cached toggle and the cached fake-ip ranges — only for tests."""
     global _allow_private_resolved, _cached_allow_private, _fake_ip_resolved, _cached_fake_ip_ranges
+    global _allowlist_resolved, _cached_allowlisted_networks
     _allow_private_resolved = _cached_allow_private = _fake_ip_resolved = False
     _cached_fake_ip_ranges = ()
+    _allowlist_resolved = False
+    _cached_allowlisted_networks = ()
 
 
 def _resolve_fake_ip_ranges() -> tuple:
@@ -306,6 +382,11 @@ def _is_declared_fake_ip(ip: _IPAddress) -> bool:
 
 def _is_blocked_ip(ip: _IPAddress) -> bool:
     """Return True if the IP should be blocked for SSRF protection."""
+    # User-allowlisted private networks (e.g. Tailscale 100.64.0.0/10) bypass
+    # the ordinary private/internal block.  The always-blocked cloud-metadata
+    # floor is enforced by callers BEFORE this function, so it stays closed.
+    if _is_allowlisted_private_ip(ip):
+        return False
     # IPv4-wrapped IPv6 (mapped ``::ffff:x.x.x.x`` or translated ``::ffff:0:x.x.x.x``) is
     # classified by its embedded IPv4.
     ip = _embedded_ipv4(ip)
