@@ -32,6 +32,9 @@ logger = logging.getLogger("agent.conversation_loop")
 # the Codex incomplete continuation, so the text branch below never double-continues it.
 _CONTINUABLE_MODES = {"chat_completions", "bedrock_converse", "anthropic_messages", "codex_responses"}
 _THINK_TAG_RE = re.compile(r'<(?:think|thinking|reasoning|REASONING_SCRATCHPAD)[^>]*>', re.IGNORECASE)
+# LOCAL PATCH (runaway-retry): how many times a cut repetition loop is re-asked before the
+# turn ends with the stop notice. Reset by any successful response.
+_RUNAWAY_REPETITION_MAX_RETRIES = 2
 _TRUNCATED_FINAL = site_copy("truncated")
 _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
 # #106260: a stream that died on a context-overflow error after partial delivery must not seed a
@@ -475,6 +478,19 @@ def recover_from_truncation(
     if getattr(response, "_runaway_repetition", False):
         # The streaming call cut a live repetition loop: a continuation would only re-enter it,
         # whatever the partial or its tool calls look like.
+        # LOCAL PATCH (runaway-retry): the loop is stochastic and none of the looped bytes ever
+        # reached ``messages``, so re-issuing the SAME request is the one recovery that can still
+        # end the turn with a real answer. Retry a bounded number of times before the notice.
+        _used = getattr(agent, "_runaway_repetition_retries", 0)
+        if _used < _RUNAWAY_REPETITION_MAX_RETRIES:
+            agent._runaway_repetition_retries = _used + 1
+            agent._vprint(
+                f"{agent.log_prefix}🔁  Model output looped — retrying the call "
+                f"({_used + 1}/{_RUNAWAY_REPETITION_MAX_RETRIES}).",
+                force=True, diagnostic=True,
+            )
+            return st.done("continue")
+        agent._runaway_repetition_retries = 0
         line, user_response, error = _REPETITION_STREAM_CUT
         agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
         return st.end_turn(user_response, error)

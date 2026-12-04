@@ -214,6 +214,7 @@ def check_api_response(
     from agent import relay_llm
 
     relay_llm.complete_logical_call(api_request_id, outcome="success")
+    agent._runaway_repetition_retries = 0  # LOCAL PATCH (runaway-retry): the loop is broken
     agent._touch_activity(f"API call #{api_call_count} completed")
     return _verdict("break")
 

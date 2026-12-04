@@ -48,8 +48,13 @@ _LOOP_BUDGET = 100_000
 class _FakeEndpoint:
     """Local endpoint streaming one reply per request, on the chat or the Anthropic wire."""
 
-    def __init__(self, channel: str, text: str, *, endless: bool, prefix: str = "") -> None:
+    def __init__(self, channel: str, text: str, *, endless: bool, prefix: str = "",
+                 loop_requests: int | None = None) -> None:
         self.channel, self.text, self.endless, self.prefix = channel, text, endless, prefix
+        # LOCAL PATCH (runaway-retry): after ``loop_requests`` looping replies, serve ``text`` as a
+        # normal (finished) answer so a retried call can be proven to be delivered.
+        self.loop_requests = loop_requests
+        self.loop_text = None
         self.requests = 0
         self._stop = threading.Event()
         endpoint = self
@@ -90,6 +95,14 @@ class _FakeEndpoint:
         self.url = f"http://127.0.0.1:{self._server.server_port}/v1"
 
     def _pieces(self):
+        if self.loop_requests is not None:
+            if self.requests > self.loop_requests:
+                yield from (self.text[i:i + 200] for i in range(0, len(self.text), 200))
+                return
+            while not self._stop.is_set():
+                yield self.loop_text or self.text
+                time.sleep(0.001)
+            return
         if not self.endless:
             yield from (self.text[i:i + 200] for i in range(0, len(self.text), 200))
             return
@@ -208,9 +221,24 @@ def test_looping_stream_is_cut_without_a_stream_callback(endpoint, api_mode, cha
 
     assert (result["completed"], result["failure_reason"]) == (False, "truncated")
     assert "Repetition Detected" in result["final_response"]
-    assert server.requests == 1  # cut once; never continued or retried into the same loop
+    # LOCAL PATCH (runaway-retry): one cut reply + the bounded retries, then the notice.
+    assert server.requests == 1 + 2  # _RUNAWAY_REPETITION_MAX_RETRIES
     unit = loop.strip()[:40]
     assert not any(unit in json.dumps(m, ensure_ascii=False) for m in result["messages"])
+
+
+def test_a_cut_loop_is_retried_and_the_retry_is_delivered(endpoint):
+    """LOCAL PATCH (runaway-retry): a cut loop must be re-asked, not surfaced as a failure."""
+    answer = "The backlog is summarized: three open items, none blocking."
+    server = endpoint("content", answer, endless=False, loop_requests=1)
+    server.loop_text = _CYCLE_125650
+
+    result = _run_turn(server, "chat_completions")
+
+    assert server.requests == 2
+    assert result["completed"] is True
+    assert "Repetition Detected" not in result["final_response"]
+    assert result["final_response"].strip() == answer
 
 
 @pytest.mark.parametrize("text", [_ASKED_FOR_REPEAT, _DISTINCT_ROWS], ids=["asked-for-repeat", "distinct-rows"])
