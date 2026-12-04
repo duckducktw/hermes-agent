@@ -993,9 +993,13 @@ BROWSER_EXEC_SCHEMA = {
     "description": (
         "Drive the user's real Zen browser (headed, his own logins, navigator.webdriver removed). "
         "ONE action per call: open -> see -> click/type -> see. `see` lists numbered interactive "
-        "elements; refs belong to the LAST see and go stale after any navigation, so re-run see "
-        "instead of retrying an old number. Actions: open, see, click, type, press, read, find, "
-        "wait, shot, tabs, back, forward, reload, eval, status."
+        "elements (shadow DOM and same-origin iframes included); refs belong to the LAST see and go "
+        "stale after any navigation, so re-run see instead of retrying an old number. For canvas/"
+        "map/grid UIs use mouse/wheel/keys with viewport coordinates, and shot with ref to crop an "
+        "element. NEVER drive a web page with desktop tools (computer_use, xdotool): if a control "
+        "is missing from `see`, use click with selector/aria, then coordinates. Actions: open, see, "
+        "click, type, press, read, find, wait, shot, tabs, back, forward, reload, eval, status, "
+        "mouse, wheel, keys."
     ),
     "parameters": {
         "type": "object",
@@ -1003,7 +1007,8 @@ BROWSER_EXEC_SCHEMA = {
             "action": {
                 "type": "string",
                 "enum": ["open", "see", "click", "type", "press", "read", "find", "wait",
-                         "shot", "tabs", "back", "forward", "reload", "eval", "status"],
+                         "shot", "tabs", "back", "forward", "reload", "eval", "status",
+                         "mouse", "wheel", "keys"],
                 "description": "The single step to perform.",
             },
             "url": {"type": "string", "description": "open: URL to load; tabs: a URL for a new tab."},
@@ -1016,6 +1021,17 @@ BROWSER_EXEC_SCHEMA = {
             "path": {"type": "string", "description": "shot: screenshot path (default /tmp/zen-<ts>.png)."},
             "max": {"type": "integer", "description": "see: max elements (220). read: max chars (6000)."},
             "enter": {"type": "boolean", "description": "type: press Enter afterwards."},
+            "selector": {"type": "string", "description": "click/shot: CSS selector (use when `see` missed the element)."},
+            "aria": {"type": "string", "description": "click: match aria-label/title substring, e.g. 'Google 帳戶'."},
+            "kind": {"type": "string", "enum": ["click", "move", "drag"],
+                     "description": "mouse: gesture at x,y (drag also needs x2,y2)."},
+            "x": {"type": "integer", "description": "mouse/wheel: viewport X in CSS pixels."},
+            "y": {"type": "integer", "description": "mouse/wheel: viewport Y in CSS pixels."},
+            "x2": {"type": "integer", "description": "mouse(drag): end X."},
+            "y2": {"type": "integer", "description": "mouse(drag): end Y."},
+            "dy": {"type": "integer", "description": "wheel: vertical scroll delta (px, negative = up)."},
+            "keys": {"type": "array", "items": {"type": "string"},
+                     "description": "keys: chord/list, e.g. ['CONTROL','a'] or ['ENTER']."},
             "wait_for": {"type": "string", "description": "wait: text to wait for."},
             "wait_url": {"type": "string", "description": "wait: substring the URL must contain (navigation done)."},
             "timeout_s": {"type": "integer", "description": "per-call timeout (default 180)."},

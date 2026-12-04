@@ -96,7 +96,8 @@ def _render(out: dict) -> str:
 _ACTIONS = {
     "open": lambda a: ("open", {"url": a.get("url", "")}),
     "see": lambda a: ("see", {"max": a.get("max", 220)}),
-    "click": lambda a: ("click", {"ref": a.get("ref"), "text": a.get("text")}),
+    "click": lambda a: ("click", {"ref": a.get("ref"), "text": a.get("text"),
+                                  "selector": a.get("selector"), "aria": a.get("aria")}),
     "type": lambda a: ("type", {"ref": a.get("ref"), "text": a.get("text", ""),
                                 "enter": bool(a.get("enter"))}),
     "press": lambda a: ("press", {"key": a.get("key", "ENTER")}),
@@ -111,6 +112,11 @@ _ACTIONS = {
     "forward": lambda a: ("forward", {}),
     "reload": lambda a: ("reload", {}),
     "eval": lambda a: ("eval", {"js": a.get("js", "return null")}),
+    # canvas / map / grid work — viewport CSS pixels, no DOM to click
+    "mouse": lambda a: ("mouse", {"kind": a.get("kind") or "click", "x": a.get("x", 0),
+                                  "y": a.get("y", 0), "x2": a.get("x2"), "y2": a.get("y2")}),
+    "wheel": lambda a: ("wheel", {"dy": a.get("dy", 0), "x": a.get("x"), "y": a.get("y")}),
+    "keys": lambda a: ("keys", {"keys": a.get("keys") or []}),
 }
 
 
