@@ -723,6 +723,11 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     # point, so reaching here means the model kept summarising instead of answering.
     # Never deliver silence: say what happened and that the work is preserved.
     _body = str(text).strip()
+    # the transcript marker from the handoff scrub must never reach the chat either
+    from agent.turn_final_response import _HANDOFF_SUMMARY_STUB
+    if _body == str(_HANDOFF_SUMMARY_STUB).strip():
+        logger.warning("Dropped handoff-summary stub at the gateway boundary; delivering silence")
+        return ""
     if _body.startswith("<analysis>") or _body.startswith("<summary>") or (
         "<analysis>" in _body and "<summary>" in _body and len(_body) > 1200
     ):

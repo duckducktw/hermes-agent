@@ -38,9 +38,10 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
 # LOCAL PATCH (handoff-summary-scrub): what a spent-budget handoff summary is replaced WITH —
 # both in the delivered reply and in the stored transcript. Keep it one short line: it is shown
 # to the chat user verbatim and becomes the model's own prior turn on the next call.
-_HANDOFF_SUMMARY_STUB = (
-    "⚠️ 這輪只產出內部摘要、沒有可交付的答案（已自動重試 5 次）。"
-)
+# LOCAL PATCH (handoff-silent-retry): the stub is a TRANSCRIPT marker only — it must never be
+# delivered (the user's rule is "silence, retry forever"), and it must not claim a retry count
+# that the uncapped retry no longer has.
+_HANDOFF_SUMMARY_STUB = "（內部交接摘要，未交付）"
 
 
 @dataclass
