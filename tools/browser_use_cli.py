@@ -995,6 +995,10 @@ BROWSER_EXEC_SCHEMA = {
         "THIS TOOL IS THE INTERFACE — never shell out to ~/.hermes/scripts/zen.py from terminal, "
         "and never drive a page with desktop tools (computer_use/xdotool/spectacle+vision). "
         "Read state with `see` (elements) or `read` (text); screenshots are for canvas only. "
+        "BEFORE any captcha/vision guessing run `forms`: legacy sites ship the answer in a hidden "
+        "field (NCL's validpath is base64). Never type a password (the tool refuses); tell the user "
+        "to sign in in the attached window. Never fall back to curl/requests for a captcha or "
+        "login-gated page — stay in this browser so the session cookies carry. "
         "ONE action per call: open -> see -> click/type -> see. `see` lists numbered interactive "
         "elements (shadow DOM and same-origin iframes included); refs belong to the LAST see and go "
         "stale after any navigation, so re-run see instead of retrying an old number. For canvas/"
@@ -1011,7 +1015,7 @@ BROWSER_EXEC_SCHEMA = {
                 "type": "string",
                 "enum": ["open", "see", "click", "type", "press", "read", "find", "wait",
                          "shot", "tabs", "back", "forward", "reload", "eval", "status",
-                         "mouse", "wheel", "keys", "popup"],
+                         "mouse", "wheel", "keys", "popup", "forms"],
                 "description": "The single step to perform.",
             },
             "url": {"type": "string", "description": "open: URL to load; tabs: a URL for a new tab."},

@@ -88,6 +88,16 @@ def _render(out: dict) -> str:
     if out.get("tabs") is not None:
         for t in out["tabs"]:
             lines.append(f"{'*' if t['active'] else ' '}{t['n']}. {t['title'][:60]} <{t['url'][:90]}>")
+    if out.get("forms") is not None:
+        info = out["forms"]
+        for f in info.get("forms", []):
+            lines.append(f"[form {f['index']}] {f['method']} {f['action']}")
+            for fld in f["fields"]:
+                tag = " (hidden)" if fld.get("hidden") else ""
+                dec = f"  decoded={fld['decoded']!r}" if fld.get("decoded") else ""
+                lines.append(f"   {fld['type']:9} {fld['name']:24} = {fld['value']!r}{tag}{dec}")
+        for img in info.get("captchaImages", []):
+            lines.append(f"[captcha img] {img['w']}x{img['h']} alt={img['alt']!r} {img['src']}")
     if out.get("value") is not None:
         lines.append(json.dumps(out["value"], ensure_ascii=False)[:4000])
     if out.get("msg"):
@@ -118,6 +128,7 @@ _ACTIONS = {
     "forward": lambda a: ("forward", {}),
     "reload": lambda a: ("reload", {}),
     "eval": lambda a: ("eval", {"js": a.get("js", "return null")}),
+    "forms": lambda a: ("forms", {}),
     "popup": lambda a: ("popup", {"timeout": a.get("timeout_s", 10)}),
     # canvas / map / grid work — viewport CSS pixels, no DOM to click
     "mouse": lambda a: ("mouse", {"kind": a.get("kind") or "click", "x": a.get("x", 0),
