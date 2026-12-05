@@ -115,6 +115,8 @@ _ACTIONS = {
     "click": lambda a: ("click", {"ref": a.get("ref"), "text": a.get("text"),
                                   "selector": a.get("selector"), "aria": a.get("aria")}),
     "type": lambda a: ("type", {"ref": a.get("ref"), "text": a.get("text", ""),
+                                "selector": a.get("selector"),
+                                "secret_file": a.get("secret_file"),
                                 "enter": bool(a.get("enter"))}),
     "press": lambda a: ("press", {"key": a.get("key", "ENTER")}),
     "read": lambda a: ("read", {"max": a.get("max", 6000)}),
@@ -129,6 +131,8 @@ _ACTIONS = {
     "reload": lambda a: ("reload", {}),
     "eval": lambda a: ("eval", {"js": a.get("js", "return null")}),
     "forms": lambda a: ("forms", {}),
+    "login": lambda a: ("login", {"secret_file": a.get("secret_file"), "user": a.get("user"),
+                                  "user_file": a.get("user_file"), "submit": a.get("submit", False)}),
     "popup": lambda a: ("popup", {"timeout": a.get("timeout_s", 10)}),
     # canvas / map / grid work — viewport CSS pixels, no DOM to click
     "mouse": lambda a: ("mouse", {"kind": a.get("kind") or "click", "x": a.get("x", 0),

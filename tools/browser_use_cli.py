@@ -996,9 +996,10 @@ BROWSER_EXEC_SCHEMA = {
         "and never drive a page with desktop tools (computer_use/xdotool/spectacle+vision). "
         "Read state with `see` (elements) or `read` (text); screenshots are for canvas only. "
         "BEFORE any captcha/vision guessing run `forms`: legacy sites ship the answer in a hidden "
-        "field (NCL's validpath is base64). Never type a password (the tool refuses); tell the user "
-        "to sign in in the attached window. Never fall back to curl/requests for a captcha or "
-        "login-gated page — stay in this browser so the session cookies carry. "
+        "field (NCL's validpath is base64). Passwords are filled ONLY from a local file via "
+        "action=login (secret_file=~/sudo.pwd, optional user/user_file/submit) — a literal password "
+        "in the tool call is refused, because it would travel through the chat. Never fall back to "
+        "curl/requests for a captcha or login-gated page — stay in this browser so cookies carry. "
         "ONE action per call: open -> see -> click/type -> see. `see` lists numbered interactive "
         "elements (shadow DOM and same-origin iframes included); refs belong to the LAST see and go "
         "stale after any navigation, so re-run see instead of retrying an old number. For canvas/"
@@ -1015,7 +1016,7 @@ BROWSER_EXEC_SCHEMA = {
                 "type": "string",
                 "enum": ["open", "see", "click", "type", "press", "read", "find", "wait",
                          "shot", "tabs", "back", "forward", "reload", "eval", "status",
-                         "mouse", "wheel", "keys", "popup", "forms"],
+                         "mouse", "wheel", "keys", "popup", "forms", "login"],
                 "description": "The single step to perform.",
             },
             "url": {"type": "string", "description": "open: URL to load; tabs: a URL for a new tab."},
@@ -1028,7 +1029,13 @@ BROWSER_EXEC_SCHEMA = {
             "path": {"type": "string", "description": "shot: screenshot path (default /tmp/zen-<ts>.png)."},
             "max": {"type": "integer", "description": "see: max elements (220). read: max chars (6000)."},
             "enter": {"type": "boolean", "description": "type: press Enter afterwards."},
-            "selector": {"type": "string", "description": "click/shot: CSS selector (use when `see` missed the element)."},
+            "selector": {"type": "string", "description": "click/type/shot: CSS selector (use when `see` missed the element)."},
+            "secret_file": {"type": "string",
+                            "description": "login/type: path to a one-line secret file (e.g. ~/sudo.pwd). "
+                                           "The daemon reads and types it; the value never comes back."},
+            "user": {"type": "string", "description": "login: username to type into the account field."},
+            "user_file": {"type": "string", "description": "login: read the username from this file instead."},
+            "submit": {"type": "boolean", "description": "login: press Enter after filling."},
             "aria": {"type": "string", "description": "click: match aria-label/title substring, e.g. 'Google 帳戶'."},
             "kind": {"type": "string", "enum": ["click", "move", "drag"],
                      "description": "mouse: gesture at x,y (drag also needs x2,y2)."},
