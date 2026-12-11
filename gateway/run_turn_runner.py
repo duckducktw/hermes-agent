@@ -482,6 +482,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.status_callback, agent.notice_callback = ctx._status_callback_sync, (
             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
         agent.reasoning_callback = None  # per turn: a reused agent never keeps an earlier API turn's sink
+        self._reasoning_finish = None
+        # LOCAL PATCH (discord-reasoning-stream): display.platforms.<p>.reasoning_stream streams live reasoning.
+        try:
+            _rs = (((ctx.user_config.get("display") or {}).get("platforms") or {}).get(ctx.source.platform.value) or {}).get("reasoning_stream")
+            _rad = runner._delivery_adapter_for(ctx.source) if _rs else None
+            if _rs and _rad is not None and ctx.progress_queue is not None:
+                agent.reasoning_callback, self._reasoning_finish = self.make_reasoning_callbacks(_rad)
+        except Exception:
+            logger.debug("reasoning stream wiring failed", exc_info=True)
         if self._approval_owner is not None:
             from gateway.session_api_turn import api_execution, wire_api_observers
             if api_execution.get() is not None:

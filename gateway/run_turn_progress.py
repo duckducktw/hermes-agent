@@ -169,6 +169,8 @@ class GatewayTurnProgressMixin:
             ctx.log_queue.put(f"{ts}  {tool_name}:{preview_str}".rstrip())
         if not ctx.progress_queue or not ctx._run_still_current():
             return
+        if event_type == "tool.completed" and tool_name == "terminal" and ctx.tool_progress_enabled:
+            self._progress_terminal_output(kwargs.get("result"))  # LOCAL PATCH (discord-full-cmd-output)
         if event_type == "tool.completed" and not ctx.long_tool_hint_fired[0]:
             self._progress_onboarding_hint(kwargs)
             return
@@ -183,6 +185,8 @@ class GatewayTurnProgressMixin:
         # name-correlated text events would duplicate cards and mispair concurrent same-tool calls.
         if ctx._native_slack_task_cards and event_type in {"tool.started", "tool.completed"}:
             return
+        if event_type == "tool.started" and getattr(self, "_reasoning_finish", None):
+            self._reasoning_finish()  # LOCAL PATCH (discord-reasoning-stream)
         # tool_progress off → only _thinking passes (above). Only tool.started renders. clarify:
         # send_clarify IS the user-facing rendering (a bubble would duplicate it, and verbose mode
         # would dump the raw args JSON right under the prompt). Post-`stop`: N parallel tool calls
@@ -206,6 +210,49 @@ class GatewayTurnProgressMixin:
         msg = self._progress_build_message(tool_name, preview, args)
         if msg is not None:
             self._progress_emit(msg)
+
+    _TERM_OUT_CHUNK = 1800
+    _TERM_OUT_CAP = 20000
+
+    def _progress_terminal_output(self, result) -> None:
+        """LOCAL PATCH (discord-full-cmd-output): after a terminal command, queue its raw output as
+        fenced blocks, chunked under the platform message limit (head+tail kept past the cap)."""
+        ctx = self._ctx
+        try:
+            text, code = result, None
+            if isinstance(result, str):
+                import json as _json
+                try:
+                    obj = _json.loads(result)
+                    if isinstance(obj, dict):
+                        text = obj.get("output") if obj.get("output") is not None else obj.get("error") or ""
+                        code = obj.get("exit_code")
+                except Exception:
+                    pass
+            text = str(text if text is not None else "").rstrip()
+            if not text:
+                text = "(no output)"
+            cap = self._TERM_OUT_CAP
+            if len(text) > cap:
+                half = cap // 2
+                text = text[:half] + f"\n…（中間省略 {len(text) - cap} 字）…\n" + text[-half:]
+            text = text.replace("```", "`\u200b``")
+            n = self._TERM_OUT_CHUNK
+            chunks, rest = [], text
+            while rest:
+                if len(rest) <= n:
+                    chunks.append(rest); break
+                cut = rest.rfind("\n", 0, n)
+                cut = cut if cut > n // 2 else n
+                chunks.append(rest[:cut]); rest = rest[cut:].lstrip("\n") if cut != n else rest[cut:]
+            total = len(chunks)
+            for i, c in enumerate(chunks, 1):
+                head = f"↳ 輸出{f' (exit {code})' if code not in (None, 0) else ''}" + (f" [{i}/{total}]" if total > 1 else "")
+                ctx.progress_queue.put(f"{head}\n```\n{c}\n```")
+            ctx.last_was_terminal_block[0] = False
+            ctx.last_progress_msg[0] = None
+        except Exception:
+            logger.debug("terminal output progress failed", exc_info=True)
 
     def _progress_subagent_notice(self, preview, kwargs: dict) -> None:
         """Only terminal failure statuses render (same notice rail as credit warnings)."""
@@ -300,7 +347,8 @@ class GatewayTurnProgressMixin:
             adapter = None
         code_full, code_short = self._progress_terminal_blocks(adapter, tool_name, args, emoji)
         verbose = ctx.progress_mode == "verbose"
-        code = code_full if verbose else code_short
+        # LOCAL PATCH (discord-full-cmd-output): terminal commands always render in full.
+        code = code_full if (verbose or code_full is not None) else code_short
         ctx.last_was_terminal_block[0] = code is not None
         if verbose:
             if code is None and args:
@@ -347,6 +395,81 @@ class GatewayTurnProgressMixin:
             sc.on_tool_progress(msg)
         else:
             ctx.progress_queue.put(msg)
+
+    # ── LOCAL PATCH (discord-reasoning-stream): live reasoning bubble ───────────────────────
+
+    def make_reasoning_callbacks(self, adapter):
+        """(on_delta, finish): stream reasoning deltas into editable messages (split under the limit)."""
+        ctx = self._ctx
+        import threading
+        lock = threading.Lock()
+        st = {"seg": "", "mid": None, "last": 0.0, "pending": False, "alock": None}
+        LIMIT = 1900
+
+        def render(seg):
+            lines = [l.strip() for l in seg.splitlines() if l.strip()]
+            return "\n".join(("-# 💭 " if i == 0 else "-# ") + l for i, l in enumerate(lines)) if lines else ""
+
+        async def push(content, final_split=False):
+            if not content:
+                return
+            if st["mid"] is None:
+                res = await adapter.send(chat_id=ctx.source.chat_id, content=content, metadata=ctx._progress_metadata)
+                if getattr(res, "success", False) and getattr(res, "message_id", None):
+                    st["mid"] = str(res.message_id)
+            else:
+                kw = {"chat_id": ctx.source.chat_id, "message_id": st["mid"], "content": content}
+                if ctx._progress_metadata and _accepts_keyword(adapter.edit_message, "metadata"):
+                    kw["metadata"] = ctx._progress_metadata
+                await adapter.edit_message(**kw)
+
+        async def flush():
+            if st["alock"] is None:
+                st["alock"] = asyncio.Lock()
+            async with st["alock"]:
+                with lock:
+                    st["pending"] = False
+                    seg = st["seg"]
+                while len(render(seg)) > LIMIT:
+                    cut = 1500
+                    while len(render(seg[:cut])) > LIMIT:
+                        cut = int(cut * 0.8)
+                    sp = max(seg.rfind("\n", 0, cut), seg.rfind(" ", 0, cut))
+                    cut = sp if sp > cut // 2 else cut
+                    await push(render(seg[:cut]))
+                    st["mid"] = None
+                    seg = seg[cut:].lstrip()
+                    with lock:
+                        st["seg"] = seg
+                await push(render(seg))
+
+        def on_delta(text):
+            if not text or not ctx._run_still_current():
+                return
+            with lock:
+                st["seg"] += str(text)
+                now = time.monotonic()
+                if st["pending"] or now - st["last"] < 1.2:
+                    return
+                st["pending"], st["last"] = True, now
+            self._schedule(flush(), "reasoning stream flush error")
+
+        def finish():
+            with lock:
+                had = bool(st["seg"].strip())
+            if not had:
+                return
+            fut = self._schedule(flush(), "reasoning stream final flush error")
+            try:
+                if fut is not None:
+                    fut.result(timeout=15)
+            except Exception:
+                pass
+            with lock:
+                st["seg"], st["mid"], st["pending"] = "", None, False
+            ctx.progress_queue.put(("__reset__",))
+
+        return on_delta, finish
 
     # ── Slack-native task cards (progress-queue drain) ──────────────────────────────────────
 
