@@ -102,6 +102,12 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     return True
 
 
+def _defence(text: str) -> str:
+    """LOCAL PATCH: no run of 3+ backticks may survive inside a fenced block (it would close the fence);
+    a zero-width space between every backtick of the run keeps it visible but inert."""
+    return re.sub(r"`{3,}", lambda m: "\u200b".join(m.group()), text)
+
+
 class GatewayTurnProgressMixin:
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
@@ -224,7 +230,7 @@ class GatewayTurnProgressMixin:
             body, head = args["patch"].rstrip(), f"{emoji} patch"
         else:
             return []
-        body = body.replace("```", "`\u200b``")
+        body = _defence(body)
         out, n = [], 1800
         chunks, rest = [], body
         while rest:
@@ -267,7 +273,7 @@ class GatewayTurnProgressMixin:
             cmd = cmds.pop(0) if cmds else None
             if cmd is not None:
                 text = cmd + "\n" + "─" * 24 + "\n" + text
-            text = text.replace("```", "`\u200b``")
+            text = _defence(text)
             n = self._TERM_OUT_CHUNK
             chunks, rest = [], text
             while rest:
