@@ -211,6 +211,33 @@ class GatewayTurnProgressMixin:
         if msg is not None:
             self._progress_emit(msg)
 
+    def _patch_diff_messages(self, emoji, args) -> list:
+        """```diff chunks for a patch call (- old / + new); V4A patches are shown as given."""
+        path = args.get("path") or ""
+        if isinstance(args.get("old_string"), str) and isinstance(args.get("new_string"), str):
+            old, new = args["old_string"], args["new_string"]
+            lines = ["-" + l for l in old.split("\n")] if old else []
+            lines += ["+" + l for l in new.split("\n")] if new else []
+            body = "\n".join(lines)
+            head = f"{emoji} patch {path}" + (" (replace_all)" if args.get("replace_all") else "")
+        elif isinstance(args.get("patch"), str):
+            body, head = args["patch"].rstrip(), f"{emoji} patch"
+        else:
+            return []
+        body = body.replace("```", "`\u200b``")
+        out, n = [], 1800
+        chunks, rest = [], body
+        while rest:
+            if len(rest) <= n:
+                chunks.append(rest); break
+            cut = rest.rfind("\n", 0, n)
+            cut = cut if cut > n // 2 else n
+            chunks.append(rest[:cut]); rest = rest[cut:].lstrip("\n") if cut != n else rest[cut:]
+        for i, c in enumerate(chunks, 1):
+            h = head + (f" [{i}/{len(chunks)}]" if len(chunks) > 1 else "")
+            out.append(f"{h}\n```diff\n{c}\n```")
+        return out
+
     _TERM_OUT_CHUNK = 1800
     _TERM_OUT_CAP = 20000
 
@@ -236,6 +263,10 @@ class GatewayTurnProgressMixin:
             if len(text) > cap:
                 half = cap // 2
                 text = text[:half] + f"\n…（中間省略 {len(text) - cap} 字）…\n" + text[-half:]
+            cmds = self.__dict__.get("_term_cmds") or []
+            cmd = cmds.pop(0) if cmds else None
+            if cmd is not None:
+                text = cmd + "\n" + "─" * 24 + "\n" + text
             text = text.replace("```", "`\u200b``")
             n = self._TERM_OUT_CHUNK
             chunks, rest = [], text
@@ -247,7 +278,7 @@ class GatewayTurnProgressMixin:
                 chunks.append(rest[:cut]); rest = rest[cut:].lstrip("\n") if cut != n else rest[cut:]
             total = len(chunks)
             for i, c in enumerate(chunks, 1):
-                head = f"↳ 輸出{f' (exit {code})' if code not in (None, 0) else ''}" + (f" [{i}/{total}]" if total > 1 else "")
+                head = f"🖥️ terminal{f' (exit {code})' if code not in (None, 0) else ''}" + (f" [{i}/{total}]" if total > 1 else "")
                 ctx.progress_queue.put(f"{head}\n```\n{c}\n```")
             ctx.last_was_terminal_block[0] = False
             ctx.last_progress_msg[0] = None
@@ -345,6 +376,19 @@ class GatewayTurnProgressMixin:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
             adapter = None
+        # LOCAL PATCH (discord-full-cmd-output): terminal command is held and printed together with its
+        # output in ONE fenced block on completion; patch edits render as a ```diff block.
+        if tool_name == "terminal" and isinstance(args, dict) and isinstance(args.get("command"), str) \
+                and args["command"].strip() and getattr(adapter, "supports_code_blocks", False):
+            self.__dict__.setdefault("_term_cmds", []).append(args["command"].rstrip())
+            return None
+        if tool_name == "patch" and isinstance(args, dict) and getattr(adapter, "supports_code_blocks", False):
+            diff_msgs = self._patch_diff_messages(emoji, args)
+            if diff_msgs:
+                for m in diff_msgs:
+                    ctx.progress_queue.put(m)
+                ctx.last_was_terminal_block[0] = False
+                return None
         code_full, code_short = self._progress_terminal_blocks(adapter, tool_name, args, emoji)
         verbose = ctx.progress_mode == "verbose"
         # LOCAL PATCH (discord-full-cmd-output): terminal commands always render in full.
