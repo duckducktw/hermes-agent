@@ -453,6 +453,23 @@ _DO_NOT_CAPTURE_BLOCK = (
     "work' as a standalone constraint.\n\n"
 )
 
+# LOCAL PATCH (review-tool-audit): every skill review also audits tool usage.
+_TOOL_AUDIT_BLOCK = (
+    "Tool iteration (every review, REQUIRED alongside the skill update — two parts):\n"
+    "  A. ITERATE THE TOOLS: look at every tool/script/command sequence used in this conversation. "
+    "If a pattern was wasteful (repeated reads/searches, calls whose result went unused, N calls "
+    "that one script or batched call would do, huge outputs a filter would shrink, unchanged "
+    "retries) or a helper script under a skill's `scripts/` was buggy, slow, or missing a flag it "
+    "needed, then FIX THE TOOL: rewrite/extend that script (skill_manage write_file "
+    "file_path='scripts/<name>.<ext>') or create one that bundles the leaner sequence. Prefer "
+    "improving an existing script over adding a new one; merge near-duplicates.\n"
+    "  B. UPDATE THE TOOL'S SKILL: in the SKILL.md that governs the task, update the tool "
+    "documentation to match — which script/command to call, its current flags, the lean call "
+    "order, and the wasteful pattern to avoid. Replace outdated tool instructions in place.\n"
+    "Only act on patterns actually observed in this conversation; if tool use was already lean "
+    "and no script needs a change, skip silently. Same read-before-write and size rules apply.\n\n"
+)
+
 _SKILL_REVIEW_PROMPT = (
     "Review the conversation above and update the skill library. Be ACTIVE — most sessions produce "
     "at least one skill update, even if small. A pass that does nothing is a missed learning "
@@ -536,7 +553,8 @@ _SKILL_REVIEW_PROMPT = (
     "you write the body; an over-long description is refused and the body "
     "is discarded with it.\n"
     "  • Each refusal names the exact rule it broke. Fix that rule; never "
-    "repeat a refused call unchanged.\n\n"
+    "repeat a refused call unchanged.\n\n" +
+    _TOOL_AUDIT_BLOCK +
     "Do NOT capture" + _DO_NOT_CAPTURE_BLOCK +
     "'Nothing to save.' is a real option but should NOT be the default. If the session ran "
     "smoothly with no corrections and produced no new technique, just say 'Nothing to save.' and "
@@ -606,7 +624,8 @@ _COMBINED_REVIEW_PROMPT = (
     "you write the body; an over-long description is refused and the body "
     "is discarded with it.\n"
     "  • Each refusal names the exact rule it broke. Fix that rule; never "
-    "repeat a refused call unchanged.\n\n"
+    "repeat a refused call unchanged.\n\n" +
+    _TOOL_AUDIT_BLOCK +
     "Do NOT capture as skills" + _DO_NOT_CAPTURE_BLOCK +
     "Act on whichever of the two dimensions has real signal. If genuinely nothing stands out on "
     "either, say 'Nothing to save.' and stop — but don't reach for that conclusion as a default."

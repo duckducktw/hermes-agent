@@ -1161,6 +1161,48 @@ from plugins.platforms.discord.adapter_config_readers import (
 from plugins.platforms.discord.adapter_exec_approval_view import build_exec_approval_view
 
 
+_BLOCK_SECRET_FILES = ("~/sudo.pwd",)  # whole-file contents are blocked
+_BLOCK_LIST_FILE = "~/.hermes/block_list.txt"  # one literal per line (PII), 600 perms
+
+
+def _block_secret_values():
+    """LOCAL PATCH: literals that must never reach Discord: sudo.pwd + block_list.txt (values never logged)."""
+    import os
+    vals = []
+    for f in _BLOCK_SECRET_FILES:
+        try:
+            v = open(os.path.expanduser(f)).read().strip()
+            if len(v) >= 4:
+                vals.append(v)
+        except Exception:
+            pass
+    try:
+        for line in open(os.path.expanduser(_BLOCK_LIST_FILE)).read().splitlines():
+            line = line.strip()
+            if len(line) >= 3:
+                vals.append(line)
+    except Exception:
+        pass
+    return vals
+
+
+def _apply_block_words(text):
+    """LOCAL PATCH (block-words): mask config ``block_words`` (list) in outbound Discord text."""
+    if not text or not isinstance(text, str):
+        return text
+    try:
+        from hermes_cli.config import load_config_readonly
+        words = load_config_readonly().get("block_words") or []
+        if isinstance(words, str):
+            words = [w.strip() for w in words.split(",")]
+        words = list(words) + _block_secret_values()
+        for w in sorted({str(w) for w in words if str(w).strip()}, key=len, reverse=True):
+            text = re.sub(re.escape(w), lambda m: "＊" * len(m.group(0)), text, flags=re.I)
+    except Exception:
+        logger.debug("block_words filter failed", exc_info=True)
+    return text
+
+
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = _scoped_gate_env(name).lower()
     if not raw:
@@ -3243,6 +3285,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                     self.name, len(content or ""), chat_id,
                 )
                 return SendResult(success=True)
+            content = _apply_block_words(content)
             nonconversational = _metadata_marks_nonconversational(metadata)
             final_delivery = bool(metadata and metadata.get("notify"))
             if thread_id:
@@ -3433,6 +3476,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                 self.name, len(content or ""), chat_id,
             )
             return SendResult(success=True, message_id=message_id)
+        content = _apply_block_words(content)
         try:
             channel = await self._resolve_channel(chat_id)
             msg = channel.get_partial_message(int(message_id))
@@ -7033,16 +7077,48 @@ def _define_discord_view_classes() -> None:
                 unauth_msg=_unauthorized(),
             ):
                 return
-            # Don't pop: the gateway text-intercept needs the entry until the user types.
+            # Open a text-input modal instead of waiting for a typed channel message.
+            view = self
+            question = ""
             try:
-                from tools.clarify_gateway import mark_awaiting_text
-                mark_awaiting_text(self.clarify_id)
+                from tools.clarify_gateway import get_pending
+                entry = get_pending(self.clarify_id)
+                question = str(getattr(entry, "question", "") or "")
+            except Exception:
+                pass
+
+            class _OtherModal(discord.ui.Modal, title="✏️ Other"):
+                answer = discord.ui.TextInput(
+                    label=(question.strip() or "Your answer")[:45], style=discord.TextStyle.paragraph,
+                    required=True, max_length=4000,
+                )
+
+                async def on_submit(self, modal_interaction: discord.Interaction) -> None:
+                    text = str(self.answer.value or "").strip()
+                    name = getattr(getattr(modal_interaction, "user", None), "display_name", "user")
+                    await view._finish(
+                        modal_interaction, discord.Color.green(),
+                        t("platform.discord.prompt.answered_by", user=name, choice=text[:100]),
+                        log_edit_failure=False)
+                    try:
+                        from tools.clarify_gateway import resolve_gateway_clarify
+                        resolve_gateway_clarify(view.clarify_id, text)
+                    except Exception as exc:
+                        logger.error("Discord clarify modal resolve failed (id=%s): %s", view.clarify_id, exc)
+
+            try:
+                await interaction.response.send_modal(_OtherModal())
             except Exception as exc:
-                logger.warning("Discord clarify mark_awaiting_text failed (id=%s): %s", self.clarify_id, exc)
-            display_name = getattr(getattr(interaction, "user", None), "display_name", "user")
-            await self._finish(
-                interaction, discord.Color.blue(),
-                t("platform.discord.prompt.awaiting_typed", user=display_name), log_edit_failure=False)
+                logger.warning("Discord clarify modal failed (id=%s): %s; falling back to typed text", self.clarify_id, exc)
+                try:
+                    from tools.clarify_gateway import mark_awaiting_text
+                    mark_awaiting_text(self.clarify_id)
+                except Exception:
+                    pass
+                display_name = getattr(getattr(interaction, "user", None), "display_name", "user")
+                await self._finish(
+                    interaction, discord.Color.blue(),
+                    t("platform.discord.prompt.awaiting_typed", user=display_name), log_edit_failure=False)
 
 if DISCORD_AVAILABLE:
     _define_discord_view_classes()

@@ -1748,6 +1748,7 @@ DEFAULT_CONFIG = {
         # for one login without changing this key.
         "codex_login_flow": "device_code",
     },
+    "block_words": [],  # LOCAL PATCH: words masked (＊) in outbound Discord messages
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium
         # Per-network allowlist: CIDRs (list or comma-separated string) whose
