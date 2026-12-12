@@ -1258,6 +1258,23 @@ def _run_review_fork(
     st.review_agent, _rt, _routed = build_cache_parity_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
+    # LOCAL PATCH (review-same-channel): stream the fork's tool steps to the parent's channel.
+    _progress_send = getattr(agent, "background_review_progress_callback", None)
+    if callable(_progress_send):
+        _seen_ids: set = set()
+
+        def _review_progress(event_type, tool_name=None, preview=None, args=None, **kw):
+            try:
+                if event_type != "tool.started" or not tool_name or tool_name.startswith("_"):
+                    return
+                prev = " ".join(str(preview or "").split())[:180]
+                _progress_send(f"-# self_improve · 🔧 {tool_name}" + (f": {prev}" if prev else ""))
+            except Exception:
+                logger.debug("review progress relay failed", exc_info=True)
+
+        st.review_agent.tool_progress_callback = _review_progress
+        with suppress(Exception):
+            _progress_send("-# self_improve · 開始檢閱")
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
     review_whitelist, configured_extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)
@@ -1328,7 +1345,7 @@ def _publish_review_summary(agent: Any, actions: list[str]) -> None:
     agent._safe_print(t("display.review.summary_cli", summary=summary))
     if agent.background_review_callback:
         with suppress(Exception):
-            agent.background_review_callback(t("display.review.summary_callback", summary=summary))
+            agent.background_review_callback("-# self_improve\n" + t("display.review.summary_callback", summary=summary))
 
 
 def _run_review_in_thread(

@@ -510,6 +510,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # this turn's must-deliver notes; a managed worker arms its agent through the same helper.
         arm_surface_turn(agent, runner._consume_pending_turn_sidecar_notes(ctx.session_key), voice_turn=ctx.voice_turn)
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
+        # LOCAL PATCH (review-same-channel): the self-improve fork reports its tool steps into the
+        # same channel/thread as this session (tagged ``-# self_improve``); context is NOT shared.
+        agent.background_review_progress_callback = agent.background_review_callback if ctx.tool_progress_enabled else None
         # Register the release hook on the adapter so base.py's finally block fires it after the
         # main response is delivered.
         if ctx._status_adapter and ctx.session_key:
