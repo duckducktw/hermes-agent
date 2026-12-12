@@ -1396,6 +1396,70 @@ def _run_review_in_thread(
         _set_thread_approval_callback(None)
 
 
+def _tool_usage_stats(messages: list[dict]) -> str:
+    """LOCAL PATCH (review-tool-stats): hard numbers on retries / low-value calls in this
+    conversation, handed to the reviewer as reference. Empty string when no tool calls."""
+    import json as _json
+    from collections import Counter
+    calls: list[tuple[str, str, str]] = []  # (id, name, args-key)
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        for tc in m.get("tool_calls") or []:
+            fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
+            args = fn.get("arguments") or ""
+            try:
+                args = _json.dumps(_json.loads(args), sort_keys=True, ensure_ascii=False)
+            except Exception:
+                args = str(args)
+            calls.append((str(tc.get("id") or ""), str(fn.get("name") or "?"), args))
+    if not calls:
+        return ""
+    results: dict[str, str] = {}
+    for m in messages:
+        if isinstance(m, dict) and m.get("role") == "tool":
+            results[str(m.get("tool_call_id") or "")] = _msg_text(m) if callable(_msg_text) else str(m.get("content") or "")
+    def _is_err(t: str) -> bool:
+        h = t[:400].lower()
+        return any(k in h for k in ('"error"', "traceback", "exit_code\": 1", "refused", "failed", "not found", "no such file"))
+    by_name = Counter(n for _, n, _ in calls)
+    seen: Counter = Counter()
+    dup = 0
+    retry_after_fail = 0
+    failed = 0
+    empty = 0
+    huge = 0
+    last_fail: set = set()
+    dup_by_name: Counter = Counter()
+    for cid, name, args in calls:
+        key = (name, args)
+        res = results.get(cid, "")
+        if seen[key]:
+            dup += 1
+            dup_by_name[name] += 1
+            if key in last_fail:
+                retry_after_fail += 1
+        seen[key] += 1
+        if _is_err(res):
+            failed += 1
+            last_fail.add(key)
+        else:
+            last_fail.discard(key)
+        if cid in results and not res.strip():
+            empty += 1
+        if len(res) > 20000:
+            huge += 1
+    top = ", ".join(f"{n}×{c}" for n, c in by_name.most_common(6))
+    dups = ", ".join(f"{n}×{c}" for n, c in dup_by_name.most_common(4)) or "-"
+    return (
+        "Tool-usage statistics for this conversation (computed, use as reference; judge relevance yourself):\n"
+        f"  • total calls {len(calls)}; top tools: {top}\n"
+        f"  • failed/error results: {failed}; unchanged retries after a failure (鴛鴦重試): {retry_after_fail}\n"
+        f"  • exact-duplicate calls (same tool+args repeated, 雞肋): {dup} [{dups}]\n"
+        f"  • empty results: {empty}; oversized results (>20k chars): {huge}\n\n"
+    )
+
+
 # (review_memory, review_skills) -> prompt attribute name; skills-only is also the default.
 _PROMPT_NAME_BY_SCOPE = {
     (True, True): "_COMBINED_REVIEW_PROMPT", (True, False): "_MEMORY_REVIEW_PROMPT",
@@ -1420,6 +1484,13 @@ def spawn_background_review_thread(
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
     name = _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)]
     prompt = getattr(agent, name, globals()[name])
+    if review_skills:
+        try:
+            _stats = _tool_usage_stats(messages_snapshot)
+            if _stats:
+                prompt = f"{prompt}\n\n{_stats}"
+        except Exception:
+            logger.debug("tool usage stats failed", exc_info=True)
     if focus := (focus or "").strip():
         prompt = (
             f"{prompt}\n\nThe user explicitly requested this review with the following "
