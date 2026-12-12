@@ -466,6 +466,8 @@ _TOOL_AUDIT_BLOCK = (
     "  B. UPDATE THE TOOL'S SKILL: in the SKILL.md that governs the task, update the tool "
     "documentation to match — which script/command to call, its current flags, the lean call "
     "order, and the wasteful pattern to avoid. Replace outdated tool instructions in place.\n"
+    "The statistics block lists scripts that errored (fix the bug in the script itself) and ad-hoc "
+    "inline code (add that capability to the right script as a flag/subcommand, then document it).\n"
     "Only act on patterns actually observed in this conversation; if tool use was already lean "
     "and no script needs a change, skip silently. Same read-before-write and size rules apply.\n\n"
 )
@@ -1400,6 +1402,7 @@ def _tool_usage_stats(messages: list[dict]) -> str:
     """LOCAL PATCH (review-tool-stats): hard numbers on retries / low-value calls in this
     conversation, handed to the reviewer as reference. Empty string when no tool calls."""
     import json as _json
+    import re
     from collections import Counter
     calls: list[tuple[str, str, str]] = []  # (id, name, args-key)
     for m in messages or []:
@@ -1430,6 +1433,8 @@ def _tool_usage_stats(messages: list[dict]) -> str:
     empty = 0
     huge = 0
     last_fail: set = set()
+    script_fail: Counter = Counter()  # existing scripts that errored -> likely bugs
+    adhoc = 0  # inline python/heredoc/long one-liners -> likely a missing script feature
     dup_by_name: Counter = Counter()
     for cid, name, args in calls:
         key = (name, args)
@@ -1440,6 +1445,16 @@ def _tool_usage_stats(messages: list[dict]) -> str:
             if key in last_fail:
                 retry_after_fail += 1
         seen[key] += 1
+        if name == "terminal":
+            try:
+                cmd = str(_json.loads(args).get("command") or "")
+            except Exception:
+                cmd = args
+            sm = re.search(r"(?:scripts/|\.hermes/scripts/)([\w.\-]+\.(?:py|sh|js|ts))", cmd)
+            if sm and _is_err(res):
+                script_fail[sm.group(1)] += 1
+            elif not sm and (re.search(r"python3?\s+-c\b|python3?\s+-\s*<<|<<\s*'?EOF", cmd) or len(cmd) > 600):
+                adhoc += 1
         if _is_err(res):
             failed += 1
             last_fail.add(key)
@@ -1456,7 +1471,11 @@ def _tool_usage_stats(messages: list[dict]) -> str:
         f"  • total calls {len(calls)}; top tools: {top}\n"
         f"  • failed/error results: {failed}; unchanged retries after a failure (鴛鴦重試): {retry_after_fail}\n"
         f"  • exact-duplicate calls (same tool+args repeated, 雞肋): {dup} [{dups}]\n"
-        f"  • empty results: {empty}; oversized results (>20k chars): {huge}\n\n"
+        f"  • empty results: {empty}; oversized results (>20k chars): {huge}\n"
+        f"  • existing scripts that errored (possible BUG to fix in the script): "
+        f"{', '.join(f'{n}×{c}' for n, c in script_fail.most_common(5)) or '-'}\n"
+        f"  • ad-hoc inline code/heredocs run instead of a script (possible MISSING FEATURE — "
+        f"bundle into a script): {adhoc}\n\n"
     )
 
 
