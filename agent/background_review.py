@@ -466,6 +466,10 @@ _TOOL_AUDIT_BLOCK = (
     "  B. UPDATE THE TOOL'S SKILL: in the SKILL.md that governs the task, update the tool "
     "documentation to match — which script/command to call, its current flags, the lean call "
     "order, and the wasteful pattern to avoid. Replace outdated tool instructions in place.\n"
+    "TOOL-LEVEL failures (a built-in tool such as browser_exec lacking an action like drag, or erroring) are "
+    "different: they cannot be fixed from this review (no source access) — they are auto-appended to "
+    "~/.hermes/logs/tool_gaps.jsonl as a backlog for the maintainer; in the skill, document the "
+    "working workaround and the known gap so the next session stops retrying the unsupported path.\n"
     "The statistics block lists scripts that errored (fix the bug in the script itself) and ad-hoc "
     "inline code (add that capability to the right script as a flag/subcommand, then document it).\n"
     "Only act on patterns actually observed in this conversation; if tool use was already lean "
@@ -1433,6 +1437,9 @@ def _tool_usage_stats(messages: list[dict]) -> str:
     empty = 0
     huge = 0
     last_fail: set = set()
+    tool_fail: Counter = Counter()      # tool name -> failed calls (any args)
+    tool_err_sample: dict = {}          # tool name -> first error snippet
+    tool_unsupported: Counter = Counter()  # error says action/param unsupported -> missing capability
     script_fail: Counter = Counter()  # existing scripts that errored -> likely bugs
     adhoc = 0  # inline python/heredoc/long one-liners -> likely a missing script feature
     dup_by_name: Counter = Counter()
@@ -1455,6 +1462,11 @@ def _tool_usage_stats(messages: list[dict]) -> str:
                 script_fail[sm.group(1)] += 1
             elif not sm and (re.search(r"python3?\s+-c\b|python3?\s+-\s*<<|<<\s*'?EOF", cmd) or len(cmd) > 600):
                 adhoc += 1
+        if _is_err(res) and name != "terminal":
+            tool_fail[name] += 1
+            tool_err_sample.setdefault(name, " ".join(res[:160].split()))
+            if re.search(r"unsupported|not supported|unknown (action|kind|option|param)|invalid (action|kind|choice)|unrecognized|not implemented|no such action|missing required|unexpected keyword", res[:600], re.I):
+                tool_unsupported[name] += 1
         if _is_err(res):
             failed += 1
             last_fail.add(key)
@@ -1464,6 +1476,18 @@ def _tool_usage_stats(messages: list[dict]) -> str:
             empty += 1
         if len(res) > 20000:
             huge += 1
+    gaps = [(n, c) for n, c in tool_fail.most_common() if c >= 2 or tool_unsupported[n]]
+    try:  # persistent backlog of tool-level gaps for the maintainer (tools cannot be fixed from a review fork)
+        if gaps:
+            import os, time
+            lp = os.path.expanduser("~/.hermes/logs/tool_gaps.jsonl")
+            with open(lp, "a", encoding="utf-8") as fh:
+                for n, c in gaps:
+                    fh.write(_json.dumps({"ts": int(time.time()), "tool": n, "failures": c,
+                                          "unsupported_errors": tool_unsupported[n],
+                                          "sample": tool_err_sample.get(n, "")}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
     top = ", ".join(f"{n}×{c}" for n, c in by_name.most_common(6))
     dups = ", ".join(f"{n}×{c}" for n, c in dup_by_name.most_common(4)) or "-"
     return (
@@ -1474,6 +1498,10 @@ def _tool_usage_stats(messages: list[dict]) -> str:
         f"  • empty results: {empty}; oversized results (>20k chars): {huge}\n"
         f"  • existing scripts that errored (possible BUG to fix in the script): "
         f"{', '.join(f'{n}×{c}' for n, c in script_fail.most_common(5)) or '-'}\n"
+        f"  • TOOL-LEVEL failures (built-in/plugin tools, e.g. browser_exec; ≥2 fails or an 'unsupported' error "
+        f"= likely a bug or MISSING CAPABILITY in the tool itself): "
+        + ("; ".join(f"{n}×{c} (unsupported-errors {tool_unsupported[n]}) e.g. {tool_err_sample.get(n, '')!r}" for n, c in gaps) or "-")
+        + "\n"
         f"  • ad-hoc inline code/heredocs run instead of a script (possible MISSING FEATURE — "
         f"bundle into a script): {adhoc}\n\n"
     )
