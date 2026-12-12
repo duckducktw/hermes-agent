@@ -1268,8 +1268,14 @@ def _run_review_fork(
     # tell the model that memory is available, or it will burn iterations on denied calls.
     memory_phrase_deny = " and memory for notes (add only)" if "memory" in review_whitelist else ""
     memory_phrase_prompt = "memory and skill " if "memory" in review_whitelist else "skill "
-    set_thread_tool_whitelist(
-        review_whitelist,
+    # LOCAL PATCH (review-full-access): the review fork gets the same tool surface as a live
+    # session (terminal/write_file/patch/browser/...) unless auxiliary.background_review.full_access
+    # is set false. Dangerous-command approvals still auto-deny (no human attached).
+    _full_access = True
+    with suppress(Exception):
+        _full_access = bool(_background_review_task_config(task_cfg).get("full_access", True))
+    st.review_agent.max_iterations = max(getattr(st.review_agent, "max_iterations", 0) or 0, 40) if _full_access else st.review_agent.max_iterations
+    _wl_cfg = dict(
         deny_msg_fmt=(
             "Background review denied non-whitelisted tool: "
             "{tool_name}. Allowed here: skill_view/skills_list/read_file/search_files to read, "
@@ -1277,6 +1283,8 @@ def _run_review_fork(
             + memory_phrase_deny + "." + deny_extra + " Do not retry {tool_name}."
         ),
     )
+    if not _full_access:
+        set_thread_tool_whitelist(review_whitelist, **_wl_cfg)
     with suppress(Exception):
         from tools.skill_manager_guards import _reset_background_review_read_marks
 
@@ -1286,6 +1294,12 @@ def _run_review_fork(
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
             st.review_agent.run_conversation(
                 user_message=(
+                    (prompt + "\n\nYou have the same tool access as the live session "
+                     "(terminal, write_file, patch, browser, skill_manage, memory, ...). Use it to "
+                     "actually fix scripts/tools you found buggy or missing a capability, then verify "
+                     "the fix by running it. Dangerous-command approvals are auto-denied (nobody is "
+                     "attached); keep edits minimal and report what you changed.")
+                    if _full_access else
                     prompt + "\n\nYou can only call " + memory_phrase_prompt +
                     "management tools. Other tools will be denied "
                     "at runtime — do not attempt them." + prompt_extra
