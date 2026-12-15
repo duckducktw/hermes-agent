@@ -180,9 +180,71 @@ def test_conversation_loop_hook_exists_on_agent():
     assert hasattr(AIAgent, "_recover_dsml_tool_calls")
 
     msg = _Msg(_mangled())
-    recovered = AIAgent._recover_dsml_tool_calls(None, msg)  # type: ignore[arg-type]
+    recovered = AIAgent._recover_dsml_tool_calls(msg)
 
     assert recovered == 1
     assert msg.tool_calls and msg.tool_calls[0].function.name == "terminal"
     assert json.loads(msg.tool_calls[0].function.arguments) == {"command": "ls -la /tmp"}
     assert msg.content == ""
+
+
+def _spliced_arguments() -> str:
+    """Arguments JSON that switched to DSML mid-payload (observed 2026-12-15).
+
+    The call opens as OpenAI argument JSON, then the model switches to DSML for
+    the remaining parameter and closes with DSML scaffolding + thinking debris.
+    """
+    return (
+        '{"command": "ssh user@host bash -s < /tmp/umq.sh'
+        f"</{BAR}DSML{BAR} parameter>\n"
+        f'<{BAR}DSML{BAR} parameter name="timeout" string="false">120</{BAR}DSML{BAR} parameter>\n'
+        f"</{BAR}DSML{BAR} invoke>\n"
+        f"</{BAR}DSML{BAR} calls></thinking>\n(empty)</thinking>\n(empty)"
+    )
+
+
+def test_sanitizer_recovers_dsml_params_spliced_into_json_arguments():
+    from agent.message_sanitization import _repair_tool_call_arguments
+
+    out = _repair_tool_call_arguments(_spliced_arguments(), "terminal")
+    assert json.loads(out) == {
+        "command": "ssh user@host bash -s < /tmp/umq.sh",
+        "timeout": 120,
+    }
+
+
+def test_repair_dsml_arguments_pure_dsml_payload():
+    from agent.dsml_tool_calls import repair_dsml_arguments
+
+    raw = (
+        f"<{BAR}DSML{BAR}function_calls>\n"
+        f'<{BAR}DSML{BAR}invoke name="read_file">\n'
+        f'<{BAR}DSML{BAR}parameter name="path" string="true">/etc/hostname</{BAR}DSML{BAR}parameter>\n'
+        f'<{BAR}DSML{BAR}parameter name="limit" string="false">40</{BAR}DSML{BAR}parameter>\n'
+        f"</{BAR}DSML{BAR}invoke>\n"
+        f"</{BAR}DSML{BAR}function_calls>"
+    )
+    out = repair_dsml_arguments(raw)
+    assert out is not None
+    assert json.loads(out) == {"path": "/etc/hostname", "limit": 40}
+
+
+def test_repair_dsml_arguments_ignores_plain_json():
+    from agent.dsml_tool_calls import repair_dsml_arguments
+
+    assert repair_dsml_arguments('{"a": 1}') is None
+
+
+def test_repair_dsml_arguments_returns_json_for_dsml():
+    from agent.dsml_tool_calls import repair_dsml_arguments
+
+    raw = (
+        f"<{BAR}DSML{BAR}function_calls>\n"
+        f'<{BAR}DSML{BAR}invoke name="read_file">\n'
+        f'<{BAR}DSML{BAR}parameter name="path" string="true">/etc/hostname</{BAR}DSML{BAR}parameter>\n'
+        f"</{BAR}DSML{BAR}invoke>\n"
+        f"</{BAR}DSML{BAR}function_calls>"
+    )
+    out = repair_dsml_arguments(raw)
+    assert out is not None
+    assert json.loads(out) == {"path": "/etc/hostname"}

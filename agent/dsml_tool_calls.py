@@ -267,6 +267,142 @@ def _apply_removals(text: str, spans: list[tuple[int, int]]) -> str:
     return cleaned.strip()
 
 
+def _close_json_prefix(prefix: str) -> str | None:
+    """Close a truncated JSON prefix (mid-string allowed) into valid JSON.
+
+    String-aware: only the prefix's own open braces/brackets are closed, in
+    stack order, and a dangling backslash escape at the cut is dropped.  Returns
+    None when the text cannot be made valid JSON by appending closers only.
+    """
+    out: list[str] = []
+    stack: list[str] = []
+    in_string = False
+    i, n = 0, len(prefix)
+    while i < n:
+        ch = prefix[i]
+        if in_string:
+            if ch == "\\":
+                if i + 1 < n:
+                    out.append(prefix[i:i + 2])
+                    i += 2
+                    continue
+                i += 1  # dangling escape at the cut
+                continue
+            if ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                stack.append("}")
+            elif ch == "[":
+                stack.append("]")
+            elif ch in "}]":
+                if not stack or stack[-1] != ch:
+                    return None
+                stack.pop()
+        out.append(ch)
+        i += 1
+    if not stack and not in_string:
+        return prefix
+    if in_string:
+        out.append('"')
+    body = "".join(out).rstrip()
+    if body.endswith(","):
+        body = body[:-1].rstrip()
+    if body.endswith(":"):
+        return None
+    return body + "".join(reversed(stack))
+
+
+def _dsml_tail_params(text: str, first_idx: int, tokens: list[re.Match]) -> dict[str, Any]:
+    """Collect ``<parameter name=...>`` values from ``tokens[first_idx:]``."""
+    params: dict[str, Any] = {}
+    j, n = first_idx, len(tokens)
+    while j < n:
+        tj = tokens[j]
+        raw = tj.group(0)
+        if raw.startswith("</") or raw.endswith("/>"):
+            j += 1
+            continue
+        inner = raw[1:-1]
+        if _classify(inner) != "param":
+            j += 1
+            continue
+        pname = _NAME_ATTR_RE.search(inner)
+        sattr = _STRING_ATTR_RE.search(inner)
+        k = j + 1
+        while k < n:
+            tk = tokens[k].group(0)
+            tk_inner = tk[2:-1] if tk.startswith("</") else tk[1:-1]
+            if tk.startswith("</") and _classify(tk_inner) == "param":
+                break
+            k += 1
+        body_end = tokens[k].start() if k < n else len(text)
+        if pname:
+            params[pname.group(1)] = _coerce(
+                text[tj.end():body_end], sattr.group(1) if sattr else None
+            )
+        j = (k + 1) if k < n else k
+    return params
+
+
+def repair_dsml_arguments(raw_args: str) -> str | None:
+    """Repair a structured tool call's arguments string that DSML got spliced into.
+
+    Observed on DeepSeek V4: a call starts as OpenAI argument JSON and then
+    switches to DSML mid-payload — ``{"command": "ls</parameter>
+    <parameter name="timeout" string="false">120</parameter></invoke>
+    </｜DSML｜calls>``.  The JSON prefix is closed (string-aware) and the DSML
+    parameter tags that follow are parsed and merged so the call runs with all
+    of its arguments instead of being dropped as unrepairable.
+
+    Returns a JSON object string, or None when the payload carries no DSML
+    scaffolding or cannot be reconstructed into a JSON object.
+    """
+    if not isinstance(raw_args, str) or not raw_args.strip():
+        return None
+    if not ("DSML" in raw_args or "dsml" in raw_args
+            or "<parameter" in raw_args or "</parameter>" in raw_args):
+        return None
+    tokens = list(_TAG_RE.finditer(raw_args))
+    if not tokens:
+        return None
+    first_idx = None
+    for idx, tok in enumerate(tokens):
+        raw_tok = tok.group(0)
+        inner = raw_tok[2:-1] if raw_tok.startswith("</") else raw_tok[1:-1]
+        if _classify(inner) is not None:
+            first_idx = idx
+            break
+    if first_idx is None:
+        return None
+
+    prefix = raw_args[:tokens[first_idx].start()].strip()
+    base: dict[str, Any] = {}
+    if prefix:
+        if prefix[0] != "{":
+            return None
+        closed = _close_json_prefix(prefix)
+        if closed is None:
+            return None
+        try:
+            parsed = json.loads(closed)
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        base = parsed
+
+    tail_params = _dsml_tail_params(raw_args, first_idx, tokens)
+    if not base and not tail_params:
+        return None
+    merged = dict(base)
+    for key, value in tail_params.items():
+        merged.setdefault(key, value)
+    return json.dumps(merged, ensure_ascii=False)
+
+
 def extract_dsml_tool_calls(text: str) -> tuple[list[dict], str]:
     """Parse DSML tool calls out of ``text``.
 

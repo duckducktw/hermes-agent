@@ -257,6 +257,19 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     # has already failed, so removing it can only help; a clean payload (even one
     # that merely mentions "DSML" in a value) returned at Pass 0 and never reaches
     # here.
+    # Pass 0.5: DSML spliced into JSON arguments: close the JSON prefix and merge
+    # the DSML parameter tags that follow (see agent.dsml_tool_calls).
+    if "<" in raw_stripped:
+        try:
+            from agent.dsml_tool_calls import repair_dsml_arguments
+
+            repaired = repair_dsml_arguments(raw_stripped)
+        except Exception:
+            repaired = None
+        if repaired is not None and _loads_ok(repaired):
+            logger.warning("Repaired DSML-spliced tool_call arguments for %s", tool_name)
+            return repaired
+
     fixed = raw_stripped
     if "DSML" in fixed:
         fixed = re.sub(r'[｜|]*DSML[｜|]*', '', fixed)
