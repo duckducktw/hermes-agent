@@ -1005,7 +1005,9 @@ BROWSER_EXEC_SCHEMA = {
         "stale after any navigation, so re-run see instead of retrying an old number. For canvas/"
         "map/grid UIs use mouse/wheel/keys with viewport coordinates, and shot with ref to crop an "
         "element. NEVER drive a web page with desktop tools (computer_use, xdotool): if a control "
-        "is missing from `see`, use click with selector/aria, then coordinates. Actions: open, see, "
+        "is missing from `see`, use click with selector/aria, then coordinates. Tabs: `tabs` lists "
+        "them (0-based, * = active); `tabs` + url opens a NEW TAB in the same window; `tabs` + tab=N "
+        "switches to tab N; close=true closes the current (or tab=N) tab. Actions: open, see, "
         "click, type, press, read, find, wait, shot, tabs, back, forward, reload, eval, status, "
         "mouse, wheel, keys."
     ),
@@ -1016,12 +1018,20 @@ BROWSER_EXEC_SCHEMA = {
                 "type": "string",
                 "enum": ["open", "see", "click", "type", "press", "read", "find", "wait",
                          "shot", "tabs", "back", "forward", "reload", "eval", "status",
-                         "mouse", "wheel", "keys", "popup", "forms", "login"],
+                         "mouse", "drag", "state", "wheel", "keys", "popup", "forms", "login"],
                 "description": "The single step to perform.",
             },
             "url": {"type": "string", "description": "open: URL to load; tabs: a URL for a new tab."},
+            "tab": {"type": "integer",
+                    "description": "tabs: 0-based tab number from the last `tabs` list — switch to that tab "
+                                   "(add close=true to close it instead)."},
+            "close": {"type": "boolean",
+                      "description": "tabs: close the current tab, or the one named by `tab`."},
             "ref": {"type": ["integer", "string"],
-                    "description": "click/type: element number from the last `see` (12, \"@12\" and \"ref=12\" all work)."},
+                    "description": "click/type/drag: element number from the last `see` (12, \"@12\" and \"ref=12\" all work)."},
+            "to_ref": {"type": ["integer", "string"],
+                       "description": "drag: destination element number from the last `see`."},
+            "to_selector": {"type": "string", "description": "drag: destination CSS selector."},
             "text": {"type": "string",
                      "description": "type: text to enter. click: fallback text match. find: text to locate."},
             "key": {"type": "string", "description": "press: key name (ENTER, TAB, ESCAPE...)."},

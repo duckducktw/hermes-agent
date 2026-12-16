@@ -8,9 +8,16 @@ import sys
 import time
 from pathlib import Path
 
+ATTACH_SOCK = Path("/tmp/zen-agent-attach.sock")
+
+
 def _sock_for(session: str) -> Path:
     safe = "".join(c if (c.isalnum() or c in "_.-") else "_" for c in (session or "default"))[:40]
-    return Path(f"/tmp/zen-agent-{safe or 'default'}.sock")
+    # Attach mode is ONE daemon (his real, signed-in Zen on marionette 2828) listening on
+    # /tmp/zen-agent-attach.sock. Resolving only the per-session path made the tool report
+    # "browser daemon did not come up" (and fall back to a logged-out clone) while a healthy
+    # daemon was running; zen.py also symlinks each session name to it for older clients.
+    return ATTACH_SOCK if ATTACH_SOCK.is_socket() else Path(f"/tmp/zen-agent-{safe or 'default'}.sock")
 ZEN_SCRIPT = Path.home() / ".hermes" / "scripts" / "zen.py"
 VENV_PY = Path.home() / ".hermes" / "hermes-agent" / "venv" / "bin" / "python"
 
@@ -125,7 +132,8 @@ _ACTIONS = {
                                 "url_contains": a.get("wait_url"),
                                 "timeout": a.get("timeout_s", 20)}),
     "shot": lambda a: ("shot", {"path": a.get("path")}),
-    "tabs": lambda a: ("tabs", {"new": a.get("url")}),
+    "tabs": lambda a: ("tabs", {"new": a.get("url"), "switch": a.get("tab"),
+                                "close": bool(a.get("close"))}),
     "back": lambda a: ("back", {}),
     "forward": lambda a: ("forward", {}),
     "reload": lambda a: ("reload", {}),
@@ -134,6 +142,11 @@ _ACTIONS = {
     "login": lambda a: ("login", {"secret_file": a.get("secret_file"), "user": a.get("user"),
                                   "user_file": a.get("user_file"), "submit": a.get("submit", False)}),
     "popup": lambda a: ("popup", {"timeout": a.get("timeout_s", 10)}),
+    # one-shot page state (elements + text) — use this instead of shot→vision loops
+    "state": lambda a: ("state", {"max": a.get("max", 40), "text_max": a.get("text_max", 1200)}),
+    # element→element drag (HTML5 + pointer widgets); screenshot-guessing at sliders/kits is banned
+    "drag": lambda a: ("drag", {"ref": a.get("ref"), "to_ref": a.get("to_ref"),
+                                "selector": a.get("selector"), "to_selector": a.get("to_selector")}),
     # canvas / map / grid work — viewport CSS pixels, no DOM to click
     "mouse": lambda a: ("mouse", {"kind": a.get("kind") or "click", "x": a.get("x", 0),
                                   "y": a.get("y", 0), "x2": a.get("x2"), "y2": a.get("y2")}),
