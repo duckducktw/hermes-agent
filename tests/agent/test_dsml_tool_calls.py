@@ -235,6 +235,83 @@ def test_repair_dsml_arguments_ignores_plain_json():
     assert repair_dsml_arguments('{"a": 1}') is None
 
 
+def _reasoning_block(name: str, command: str) -> str:
+    return (
+        f"<{BAR}DSML{BAR} calls>\n"
+        f'<{BAR}DSML{BAR} invoke name="{name}">\n'
+        f'<{BAR}DSML{BAR} parameter name="command" string="true">{{command}}</{BAR}DSML{BAR} parameter>\n'
+        f"</{BAR}DSML{BAR} invoke>\n"
+        f"</{BAR}DSML{BAR} calls>"
+    ).replace("{command}", command)
+
+
+class _ReasoningMsg:
+    """Message stand-in carrying a reasoning field (streaming transport shape)."""
+
+    def __init__(self, content="", reasoning_content=None, tool_calls=None, **extra):
+        self.content = content
+        self.reasoning_content = reasoning_content
+        self.tool_calls = tool_calls
+        self.model_extra = extra or None
+
+
+def test_recover_from_reasoning_when_no_structured_calls():
+    """Observed 2026-12-26: the model emits the DSML call inside its thinking."""
+    reasoning = (
+        "The tools look dead. Let me probe once more.\n\n"
+        + _reasoning_block("terminal", "echo ok")
+        + "\n\nEnough, write the final reply."
+    )
+    msg = _ReasoningMsg(content="tools returned nothing, stopping", reasoning_content=reasoning)
+    assert recover_dsml_tool_calls(msg) == 1
+    assert msg.tool_calls[0].function.name == "terminal"
+    assert json.loads(msg.tool_calls[0].function.arguments) == {"command": "echo ok"}
+    # markup gone from reasoning (every block), prose kept
+    assert "DSML" not in msg.reasoning_content
+    assert "Enough, write the final reply." in msg.reasoning_content
+    assert msg.content == "tools returned nothing, stopping"
+
+
+def test_recover_from_reasoning_takes_only_the_last_block():
+    reasoning = (
+        "First attempt:\n\n" + _reasoning_block("terminal", "echo first")
+        + "\n\nRetry:\n\n" + _reasoning_block("terminal", "echo second")
+        + "\n\nDone thinking."
+    )
+    msg = _ReasoningMsg(reasoning_content=reasoning)
+    assert recover_dsml_tool_calls(msg) == 1
+    assert json.loads(msg.tool_calls[0].function.arguments) == {"command": "echo second"}
+
+
+def test_recover_from_reasoning_skips_buried_block():
+    reasoning = (
+        _reasoning_block("terminal", "echo old") + "\n\n"
+        + "then a long stretch of unrelated thought. " * 80
+    )
+    msg = _ReasoningMsg(reasoning_content=reasoning)
+    assert recover_dsml_tool_calls(msg) == 0
+    assert msg.tool_calls is None
+
+
+def test_recover_scrubs_reasoning_markup_when_calls_already_structured():
+    sentinel = [object()]
+    msg = _ReasoningMsg(
+        reasoning_content="Let me look.\n" + _wellformed(),
+        tool_calls=sentinel,
+    )
+    assert recover_dsml_tool_calls(msg) == 0
+    assert msg.tool_calls is sentinel
+    assert "DSML" not in msg.reasoning_content
+    assert msg.reasoning_content.startswith("Let me look.")
+
+
+def test_recover_from_reasoning_model_extra_carrier():
+    msg = _ReasoningMsg(content="", reasoning_content=None,
+                        reasoning="thinking...\n" + _reasoning_block("terminal", "echo ok"))
+    assert recover_dsml_tool_calls(msg) == 1
+    assert msg.tool_calls[0].function.name == "terminal"
+
+
 def test_repair_dsml_arguments_returns_json_for_dsml():
     from agent.dsml_tool_calls import repair_dsml_arguments
 

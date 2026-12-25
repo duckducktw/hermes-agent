@@ -490,20 +490,164 @@ def _build_tool_call(call_id: str, name: str, arguments: str):
         )
 
 
+# How much non-markup reasoning text may follow the last DSML block and still
+# count as "the model's current intent" rather than stale thought / replayed
+# transcript earlier in the reasoning stream.
+_REASONING_TAIL_SLACK_CHARS = 1500
+
+
+def _last_dsml_block_start(text: str) -> int | None:
+    """Index of the opening tag of the FINAL DSML call block in ``text``.
+
+    Thinking-mode streams can hold several attempts (the model retrying calls
+    that were never executed).  Only the last block is the current intent, so
+    recovery reads from here to the end.  Handles the well-formed
+    ``DSML calls`` block and the relay-mangled bare ``invoke`` / tool-name
+    shapes.
+    """
+    if not isinstance(text, str) or not looks_like_dsml_tool_markup(text):
+        return None
+    tokens = list(_TAG_RE.finditer(text))
+    last_block: int | None = None
+    last_start: int | None = None
+    for i, tok in enumerate(tokens):
+        raw = tok.group(0)
+        if raw.startswith("</"):
+            continue
+        inner = raw[1:-1]
+        kind = _classify(inner)
+        if kind == "block":
+            last_block = i
+            last_start = i
+        elif kind == "invoke":
+            last_start = i
+        elif kind is None and _BARE_NAME_RE.match(_norm(inner)):
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+            if nxt is not None:
+                n_raw = nxt.group(0)
+                if not n_raw.startswith("</") and _classify(n_raw[1:-1]) == "param":
+                    last_start = i
+    if last_start is None:
+        return None
+    start_idx = last_start
+    if last_block is not None and last_block < last_start:
+        between = tokens[last_block + 1:last_start]
+        closed = any(
+            t.group(0).startswith("</") and _classify(t.group(0)[2:-1]) == "block"
+            for t in between
+        )
+        if not closed:
+            start_idx = last_block
+    return tokens[start_idx].start()
+
+
+def _reasoning_field_texts(assistant_message) -> list[tuple[str, str]]:
+    """Every reasoning carrier on ``assistant_message`` as (field, text)."""
+    out: list[tuple[str, str]] = []
+
+    def _add(field: str, value) -> None:
+        if isinstance(value, str) and value.strip() and all(value != t for _, t in out):
+            out.append((field, value))
+
+    for field in ("reasoning_content", "reasoning"):
+        _add(field, getattr(assistant_message, field, None))
+    extra = getattr(assistant_message, "model_extra", None)
+    if isinstance(extra, dict):
+        for field in ("reasoning_content", "reasoning"):
+            _add(f"model_extra.{field}", extra.get(field))
+    for detail in getattr(assistant_message, "reasoning_details", None) or []:
+        if isinstance(detail, dict):
+            for key in ("thinking", "summary", "content", "text"):
+                if isinstance(detail.get(key), str) and detail[key].strip():
+                    _add(f"reasoning_details.{key}", detail[key])
+                    break
+    return out
+
+
+def _set_message_field(assistant_message, field: str, value) -> None:
+    try:
+        if field.startswith("model_extra."):
+            assistant_message.model_extra[field.split(".", 1)[1]] = value
+        else:
+            setattr(assistant_message, field, value)
+    except Exception:
+        if not field.startswith("model_extra."):
+            try:
+                object.__setattr__(assistant_message, field, value)
+            except Exception:
+                pass
+
+
+def _recover_dsml_from_reasoning(assistant_message) -> int:
+    """Recover DSML tool calls the model wrote inside its reasoning channel.
+
+    DeepSeek thinking mode sometimes streams the whole DSML call as reasoning
+    text with no structured ``tool_calls`` and ``finish_reason="stop"``.  The
+    call never runs, and the model then believes its tools returned nothing.
+    Only the final block near the end of the reasoning is executed; a block
+    buried earlier is stale thought or replayed transcript and is skipped.
+    """
+    for field, text in _reasoning_field_texts(assistant_message):
+        start = _last_dsml_block_start(text)
+        if start is None:
+            continue
+        raw_calls, cleaned_tail = extract_dsml_tool_calls(text[start:])
+        if len(cleaned_tail.strip()) > _REASONING_TAIL_SLACK_CHARS:
+            continue
+        built = [
+            _build_tool_call(c["id"], c["function"]["name"], c["function"]["arguments"])
+            for c in raw_calls
+            if c.get("function", {}).get("name")
+        ]
+        if not built:
+            continue
+        # Scrub every block in the field, not just the recovered one: earlier
+        # retry attempts stay in the replayed reasoning and teach the model to
+        # keep writing DSML.
+        _set_message_field(assistant_message, field, strip_dsml_markup(text))
+        _set_message_field(assistant_message, "tool_calls", built)
+        logger.info(
+            "Recovered %d DeepSeek DSML tool call(s) from assistant reasoning (%s)",
+            len(built), field,
+        )
+        return len(built)
+    return 0
+
+
+def _scrub_dsml_from_reasoning(assistant_message) -> None:
+    """Drop DSML scaffolding from the reasoning fields (replay hygiene).
+
+    DeepSeek thinking mode writes the DSML call into its reasoning even when
+    the structured ``tool_calls`` are present.  Left there, the markup is
+    replayed back on the next turn and the model imitates the pattern, which
+    is how the reasoning-only variant starts.  The calls are already
+    structured, so only the markup is removed.
+    """
+    for field, text in _reasoning_field_texts(assistant_message):
+        if not looks_like_dsml_tool_markup(text):
+            continue
+        cleaned = strip_dsml_markup(text)
+        if cleaned != text:
+            _set_message_field(assistant_message, field, cleaned)
+
+
 def recover_dsml_tool_calls(assistant_message) -> int:
-    """Rewrite DSML-as-content tool calls on ``assistant_message`` in place.
+    """Rewrite DSML tool calls on ``assistant_message`` in place.
 
     ``assistant_message`` is an OpenAI ``ChatCompletionMessage`` (anything with
     ``content`` / ``tool_calls`` attributes).  No-op when it already carries
-    structured ``tool_calls`` or when the content holds no DSML markup.
-    Otherwise the parsed calls are assigned to ``.tool_calls`` and the markup is
-    removed from ``.content``.
+    structured ``tool_calls``.  Checks ``content`` first, then the reasoning
+    fields (``reasoning_content`` / ``reasoning`` / ``reasoning_details``) —
+    DeepSeek thinking mode can emit the DSML call inside its thinking instead
+    of the content channel.  Recovered calls are assigned to ``.tool_calls``
+    and the markup is removed from the field it came from.
 
     Returns the number of calls recovered (0 when nothing changed).  Never
     raises: a parse failure must not break the turn.
     """
     try:
         if getattr(assistant_message, "tool_calls", None):
+            _scrub_dsml_from_reasoning(assistant_message)
             return 0
 
         content = getattr(assistant_message, "content", None)
@@ -513,34 +657,29 @@ def recover_dsml_tool_calls(assistant_message) -> int:
                 for part in content
                 if isinstance(part, dict) and isinstance(part.get("text"), str)
             )
-        if not isinstance(content, str) or not content.strip():
-            return 0
-        if not looks_like_dsml_tool_markup(content):
-            return 0
+        if isinstance(content, str) and content.strip() and looks_like_dsml_tool_markup(content):
+            raw_calls, cleaned = extract_dsml_tool_calls(content)
+            if cleaned != content:
+                try:
+                    assistant_message.content = cleaned
+                except Exception:
+                    object.__setattr__(assistant_message, "content", cleaned)
 
-        raw_calls, cleaned = extract_dsml_tool_calls(content)
-        if cleaned != content:
-            try:
-                assistant_message.content = cleaned
-            except Exception:
-                object.__setattr__(assistant_message, "content", cleaned)
+            built = [
+                _build_tool_call(c["id"], c["function"]["name"], c["function"]["arguments"])
+                for c in raw_calls
+                if c.get("function", {}).get("name")
+            ]
+            if built:
+                try:
+                    assistant_message.tool_calls = built
+                except Exception:
+                    object.__setattr__(assistant_message, "tool_calls", built)
+                return len(built)
+            # Markup scrubbed but nothing recoverable (truncated stream) — fall
+            # through: the reasoning channel may hold the real call.
 
-        if not raw_calls:
-            # Markup scrubbed but nothing recoverable (truncated stream).
-            return 0
-
-        built = [
-            _build_tool_call(c["id"], c["function"]["name"], c["function"]["arguments"])
-            for c in raw_calls
-            if c.get("function", {}).get("name")
-        ]
-        if not built:
-            return 0
-        try:
-            assistant_message.tool_calls = built
-        except Exception:
-            object.__setattr__(assistant_message, "tool_calls", built)
-        return len(built)
+        return _recover_dsml_from_reasoning(assistant_message)
     except Exception:
         logger.debug("DSML tool-call recovery failed", exc_info=True)
         return 0
